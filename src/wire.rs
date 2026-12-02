@@ -5,7 +5,7 @@
 
 //! Client for lightkeeper-core's Unix-socket protocol, using the core's own protocol types.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -72,6 +72,10 @@ pub struct CoreClient {
     next_request_id: u64,
     /// Completions that arrived while waiting on another RPC reply.
     pending_finished: HashSet<u64>,
+    /// Command results that arrived while waiting on another RPC/await.
+    pending_command_results: HashMap<u64, InvocationEvent>,
+    /// Executed invocations not yet awaited. Only their results are buffered.
+    command_invocation_ids: HashSet<u64>,
 }
 
 impl CoreClient {
@@ -94,6 +98,8 @@ impl CoreClient {
             stream,
             next_request_id: 1,
             pending_finished: HashSet::new(),
+            pending_command_results: HashMap::new(),
+            command_invocation_ids: HashSet::new(),
         };
         client.handshake()?;
         Ok(client)
@@ -159,6 +165,39 @@ impl CoreClient {
         self.read_until(Instant::now() + RPC_WAIT, Some(request_id), |message| match message {
             ServerMessage::RefreshInvocationIds { request_id: reply_id, invocation_ids } if reply_id == request_id => {
                 Ok(Some(invocation_ids))
+            }
+            other => Err(other),
+        })
+    }
+
+    /// Execute a command on a host. Returns the core invocation id.
+    pub fn execute_command(&mut self, host_id: &str, command_id: &str, parameters: &[String]) -> io::Result<u64> {
+        let (host_id, command_id, parameters) = (host_id.to_string(), command_id.to_string(), parameters.to_vec());
+        let request_id = self.send(|request_id| ClientMessage::ExecuteCommand {
+            request_id,
+            host_id,
+            command_id,
+            parameters,
+        })?;
+        let invocation_id = self.read_until(Instant::now() + RPC_WAIT, Some(request_id), |message| match message {
+            ServerMessage::ExecuteCommand { request_id: reply_id, invocation_id } if reply_id == request_id => Ok(Some(invocation_id)),
+            other => Err(other),
+        })?;
+        self.command_invocation_ids.insert(invocation_id);
+        Ok(invocation_id)
+    }
+
+    /// Wait for one execute invocation. Returns its `Command` or `Finished` event.
+    pub fn await_command_invocation(&mut self, invocation_id: u64) -> io::Result<InvocationEvent> {
+        self.command_invocation_ids.remove(&invocation_id);
+        if let Some(event) = self.pending_command_results.remove(&invocation_id) {
+            return Ok(event);
+        }
+        self.read_until(Instant::now() + INVOCATION_WAIT, None, |message| match message {
+            ServerMessage::InvocationEvent(event)
+                if event.invocation_id() == invocation_id && !matches!(event, InvocationEvent::Monitor { .. }) =>
+            {
+                Ok(Some(event))
             }
             other => Err(other),
         })
@@ -251,11 +290,16 @@ impl CoreClient {
     }
 
     fn buffer_invocation_event(&mut self, event: InvocationEvent) {
+        let invocation_id = event.invocation_id();
+        if self.command_invocation_ids.contains(&invocation_id) && !matches!(event, InvocationEvent::Monitor { .. }) {
+            self.pending_command_results.insert(invocation_id, event);
+            return;
+        }
         const PENDING_FINISHED_CAP: usize = 1024;
         if self.pending_finished.len() >= PENDING_FINISHED_CAP {
             self.pending_finished.clear();
         }
-        self.pending_finished.insert(event.invocation_id());
+        self.pending_finished.insert(invocation_id);
     }
 
     /// Per-read timeouts restart on every frame, so long waits also need a wall-clock deadline.

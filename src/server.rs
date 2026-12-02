@@ -113,6 +113,17 @@ struct AllAlertsArg {
     end_time: i64,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct ExecuteCommandArg {
+    /// Host id as shown by list_hosts / get_capabilities.
+    host: String,
+    /// Command id allowed for this host over MCP (see list_commands).
+    command: String,
+    /// Positional user parameters for the command, in capability order.
+    #[serde(default)]
+    parameters: Vec<String>,
+}
+
 #[tool_router]
 impl LightkeeperMcp {
     /// List hosts exposed to MCP with effective access mode and live status summary.
@@ -326,6 +337,70 @@ impl LightkeeperMcp {
             serde_json::to_string(&response).map_err(|error| error.to_string())
         })
     }
+
+    /// Execute an MCP-allowed read command and wait for the compact InvocationEvent result.
+    #[tool(
+        name = "run_read_command",
+        description = "Run an MCP-allowed command with read access on a host and return its result. \
+             Use execute_command for write/delete commands. Output may be truncated.",
+        annotations(title = "Run read command", read_only_hint = true)
+    )]
+    fn run_read_command(
+        &self,
+        Parameters(ExecuteCommandArg { host, command, parameters }): Parameters<ExecuteCommandArg>,
+    ) -> Result<String, String> {
+        self.run_command(host, command, parameters, true)
+    }
+
+    /// Execute any MCP-allowed command and wait for the compact InvocationEvent result.
+    #[tool(
+        name = "execute_command",
+        description = "Execute an MCP-allowed command on a host and return its result. Prefer run_read_command \
+             for read access. Check list_commands access (read/write/delete) before calling; core enforces \
+             the allowlist. Output may be truncated.",
+        annotations(title = "Execute command", read_only_hint = false, destructive_hint = true)
+    )]
+    fn execute_command(
+        &self,
+        Parameters(ExecuteCommandArg { host, command, parameters }): Parameters<ExecuteCommandArg>,
+    ) -> Result<String, String> {
+        self.run_command(host, command, parameters, false)
+    }
+}
+
+impl LightkeeperMcp {
+    fn run_command(&self, host: String, command: String, parameters: Vec<String>, read_only: bool) -> Result<String, String> {
+        self.with_core(|core| {
+            let capabilities = core.get_mcp_capabilities().map_err(|error| error.to_string())?;
+            let Some(host_caps) = capabilities.hosts.iter().find(|entry| entry.host_id == host)
+            else {
+                return Err(format!("host '{host}' not found in MCP capabilities"));
+            };
+            if host_caps.mode == McpAccessMode::Off {
+                return Err(format!("host '{host}' MCP access is off"));
+            }
+            let Some(command_caps) = host_caps.commands.iter().find(|entry| entry.id == command)
+            else {
+                return Err(format!("command '{command}' is not allowed on host '{host}'"));
+            };
+            if read_only && command_caps.access != "read" {
+                return Err(format!(
+                    "command '{command}' has {} access; use execute_command",
+                    command_caps.access
+                ));
+            }
+            let invocation_id = core
+                .execute_command(&host, &command, &parameters)
+                .map_err(|error| error.to_string())?;
+            let event = core.await_command_invocation(invocation_id).map_err(|error| error.to_string())?;
+            serde_json::to_string(&json!({
+                "command_id": command,
+                "access": command_caps.access,
+                "event": event,
+            }))
+            .map_err(|error| error.to_string())
+        })
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -333,8 +408,9 @@ impl ServerHandler for LightkeeperMcp {
     fn get_info(&self) -> ServerConfig {
         let capabilities = ServerCapabilities::builder().enable_tools().enable_resources().build();
         ServerConfig::new(capabilities).with_instructions(
-            "Read-only Lightkeeper MCP tools and resources. Use list_hosts / get_capabilities / \
-             get_host_status (or lightkeeper:// resources) before acting.",
+            "Lightkeeper MCP tools and resources. Use list_hosts / get_capabilities / list_commands \
+             before running commands: run_read_command for read access, execute_command for write/delete. \
+             Core enforces the allowlist. Prefer get_host_status or lightkeeper:// resources for live state.",
         )
     }
 
