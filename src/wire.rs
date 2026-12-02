@@ -19,7 +19,6 @@ pub use lightkeeper::mcp_access::{
     McpHostStatus,
     McpModuleCapability,
     McpMonitorStatus,
-    McpUserParameter,
 };
 pub use lightkeeper::metrics::lmserver::LMSResponse;
 use lightkeeper::remote_core::protocol::{

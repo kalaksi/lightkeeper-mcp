@@ -28,8 +28,10 @@ use rmcp::{
     RoleServer,
     ServerHandler,
 };
+use lightkeeper::enums::Criticality;
+use lightkeeper::metrics::lmserver::LMSResponse;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::wire::{CoreClient, McpAccessMode};
 
@@ -150,8 +152,8 @@ impl LightkeeperMcp {
                 hosts.push(json!({
                     "host_id": host.host_id,
                     "mode": host.mode.as_str(),
-                    "status": live.as_ref().map(|status| status.status.as_str()).unwrap_or(""),
-                    "platform": live.as_ref().map(|status| status.platform.as_str()).unwrap_or(""),
+                    "status": live.as_ref().map(|status| status.status).unwrap_or_default(),
+                    "platform": live.as_ref().map(|status| &status.platform),
                     "groups": live.as_ref().map(|status| status.groups.clone()).unwrap_or_default(),
                     "monitor_count": host.monitors.len(),
                     "command_count": host.commands.len(),
@@ -283,14 +285,15 @@ impl LightkeeperMcp {
             let response = core
                 .get_metrics(&host, &monitor, start_time, end_time)
                 .map_err(|error| error.to_string())?;
-            serde_json::to_string(&response).map_err(|error| error.to_string())
+            lms_response_json(&response)
         })
     }
 
     /// Fetch lmserver alert history for one host (optional monitor).
     #[tool(
         name = "get_alerts",
-        description = "Fetch alert history for a host (optional monitor/search, Unix start_time/end_time).",
+        description = "Fetch alert history for a host (optional monitor/search, Unix start_time/end_time). \
+             Alert from_level/to_level are Criticality names (e.g. Warning, Critical).",
         annotations(read_only_hint = true)
     )]
     fn get_alerts(
@@ -308,14 +311,15 @@ impl LightkeeperMcp {
             let response = core
                 .get_alerts(&host, &monitor, &search, start_time, end_time)
                 .map_err(|error| error.to_string())?;
-            serde_json::to_string(&response).map_err(|error| error.to_string())
+            lms_response_json(&response)
         })
     }
 
     /// Fetch lmserver alert history across MCP-exposed hosts.
     #[tool(
         name = "get_all_alerts",
-        description = "Fetch alert history across MCP-exposed hosts (optional search, Unix start_time/end_time).",
+        description = "Fetch alert history across MCP-exposed hosts (optional search, Unix start_time/end_time). \
+             Alert from_level/to_level are Criticality names (e.g. Warning, Critical).",
         annotations(read_only_hint = true)
     )]
     fn get_all_alerts(
@@ -334,7 +338,7 @@ impl LightkeeperMcp {
                 .get_alerts("", "", &search, start_time, end_time)
                 .map_err(|error| error.to_string())?;
             response.alerts.retain(|alert| allowed.contains(&alert.host_id));
-            serde_json::to_string(&response).map_err(|error| error.to_string())
+            lms_response_json(&response)
         })
     }
 
@@ -469,4 +473,38 @@ fn host_status_resource_host(uri: &str) -> Option<&str> {
     else {
         Some(host_id)
     }
+}
+
+/// lmserver stores Criticality as u8; expose names in MCP JSON like the GUI alert history.
+fn criticality_name(level: u8) -> String {
+    Criticality::try_from(level)
+        .map(|criticality| criticality.to_string())
+        .unwrap_or_else(|_| level.to_string())
+}
+
+fn lms_response_json(response: &LMSResponse) -> Result<String, String> {
+    let alerts: Vec<Value> = response
+        .alerts
+        .iter()
+        .map(|alert| {
+            json!({
+                "time": alert.time,
+                "host_id": alert.host_id,
+                "monitor_id": alert.monitor_id,
+                "entry_id": alert.entry_id,
+                "label": alert.label,
+                "value": alert.value,
+                "from_level": criticality_name(alert.from_level),
+                "to_level": criticality_name(alert.to_level),
+            })
+        })
+        .collect();
+    serde_json::to_string(&json!({
+        "request_id": response.request_id,
+        "lag": response.lag,
+        "metrics": response.metrics,
+        "alerts": alerts,
+        "errors": response.errors,
+    }))
+    .map_err(|error| error.to_string())
 }

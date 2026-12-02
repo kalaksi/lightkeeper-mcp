@@ -8,7 +8,7 @@ description = "MCP server for Lightkeeper (agent-side)"
 repository = "https://github.com/kalaksi/lightkeeper-mcp"
 
 [dependencies]
-lightkeeper = { git = "https://github.com/kalaksi/lightkeeper", rev = "dbcda5b8eaec9d979293818632a17b9a44b2317f", default-features = false }
+lightkeeper = { git = "https://github.com/kalaksi/lightkeeper", rev = "43d9908472c70a78da81b6042a2b3557faf3c511", default-features = false }
 rmcp = { version = "3", default-features = false, features = ["server", "macros", "transport-io", "schemars", "base64"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
