@@ -9,19 +9,29 @@ use std::path::PathBuf;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnectionMode {
     Local,
+    Remote,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectionConfig {
     pub mode: ConnectionMode,
     pub socket_path: PathBuf,
+    pub ssh_host: Option<String>,
+    pub ssh_user: Option<String>,
+    pub ssh_port: u16,
+    /// Private key for remote mode (`LIGHTKEEPER_MCP_SSH_KEY`). Required when remote.
+    pub ssh_key_path: Option<PathBuf>,
+    /// Optional file whose contents are the SSH password (`LIGHTKEEPER_MCP_SSH_PASSWORD_FILE`).
+    pub ssh_password_file: Option<PathBuf>,
 }
 
 impl ConnectionConfig {
+    /// Remote if `LIGHTKEEPER_MCP_SSH_HOST` is set; otherwise local Unix socket.
     pub fn from_env() -> Result<Self, String> {
         Self::from_vars(env::vars())
     }
 
+    /// Resolves config only from `vars` (no ambient process env). Prefer `from_env` at startup.
     pub fn from_vars<I, K, V>(vars: I) -> Result<Self, String>
     where
         I: IntoIterator<Item = (K, V)>,
@@ -33,12 +43,59 @@ impl ConnectionConfig {
             map.insert(key.as_ref().to_string(), value.as_ref().to_string());
         }
 
+        if let Some(host) = map.get("LIGHTKEEPER_MCP_SSH_HOST") {
+            if !host.is_empty() {
+                let ssh_user = map.get("LIGHTKEEPER_MCP_SSH_USER").cloned().unwrap_or_else(|| "lk-mcp".to_string());
+                let ssh_port = map
+                    .get("LIGHTKEEPER_MCP_SSH_PORT")
+                    .map(|value| value.parse::<u16>())
+                    .transpose()
+                    .map_err(|error| format!("invalid LIGHTKEEPER_MCP_SSH_PORT: {error}"))?
+                    .unwrap_or(22);
+                let socket_path = match map.get("LIGHTKEEPER_MCP_SOCKET").filter(|path| !path.is_empty()) {
+                    Some(path) => PathBuf::from(path),
+                    None => {
+                        return Err(
+                            "remote mode requires LIGHTKEEPER_MCP_SOCKET (absolute path to mcp.sock on the core host)".to_string(),
+                        );
+                    }
+                };
+                let ssh_key_path = match map.get("LIGHTKEEPER_MCP_SSH_KEY").filter(|path| !path.is_empty()) {
+                    Some(path) => PathBuf::from(path),
+                    None => {
+                        return Err("remote mode requires LIGHTKEEPER_MCP_SSH_KEY (path to the dedicated private key)".to_string());
+                    }
+                };
+                let ssh_password_file = map
+                    .get("LIGHTKEEPER_MCP_SSH_PASSWORD_FILE")
+                    .filter(|path| !path.is_empty())
+                    .map(PathBuf::from);
+                return Ok(Self {
+                    mode: ConnectionMode::Remote,
+                    socket_path,
+                    ssh_host: Some(host.clone()),
+                    ssh_user: Some(ssh_user),
+                    ssh_port,
+                    ssh_key_path: Some(ssh_key_path),
+                    ssh_password_file,
+                });
+            }
+        }
+
         let socket_path = match map.get("LIGHTKEEPER_MCP_SOCKET") {
             Some(path) => PathBuf::from(path),
             None => default_local_socket_path(&map)?,
         };
 
-        Ok(Self { mode: ConnectionMode::Local, socket_path })
+        Ok(Self {
+            mode: ConnectionMode::Local,
+            socket_path,
+            ssh_host: None,
+            ssh_user: None,
+            ssh_port: 22,
+            ssh_key_path: None,
+            ssh_password_file: None,
+        })
     }
 }
 

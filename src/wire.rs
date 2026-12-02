@@ -32,17 +32,21 @@ use lightkeeper::remote_core::protocol::{
     PROTOCOL_VERSION,
 };
 
+use crate::ssh::SshStreamLocal;
+
 const RPC_WAIT: Duration = Duration::from_secs(10);
 const INVOCATION_WAIT: Duration = Duration::from_secs(120);
 
 enum Transport {
     Local(UnixStream),
+    Remote(SshStreamLocal),
 }
 
 impl Read for Transport {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         match self {
             Transport::Local(stream) => stream.read(buffer),
+            Transport::Remote(ssh) => ssh.channel_mut().read(buffer),
         }
     }
 }
@@ -51,12 +55,14 @@ impl Write for Transport {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         match self {
             Transport::Local(stream) => stream.write(buffer),
+            Transport::Remote(ssh) => ssh.channel_mut().write(buffer),
         }
     }
 
     fn flush(&mut self) -> io::Result<()> {
         match self {
             Transport::Local(stream) => stream.flush(),
+            Transport::Remote(ssh) => ssh.channel_mut().flush(),
         }
     }
 }
@@ -76,6 +82,11 @@ impl CoreClient {
     pub fn from_stream(stream: UnixStream) -> io::Result<Self> {
         stream.set_write_timeout(Some(RPC_WAIT))?;
         Self::with_transport(Transport::Local(stream))
+    }
+
+    pub fn connect_ssh(host: &str, user: &str, port: u16, remote_socket: &Path, auth: &crate::ssh::SshAuth) -> io::Result<Self> {
+        let ssh = SshStreamLocal::connect(host, user, port, remote_socket, auth)?;
+        Self::with_transport(Transport::Remote(ssh))
     }
 
     fn with_transport(stream: Transport) -> io::Result<Self> {
@@ -255,6 +266,7 @@ impl CoreClient {
         }
         match &mut self.stream {
             Transport::Local(stream) => stream.set_read_timeout(Some(remaining))?,
+            Transport::Remote(ssh) => ssh.set_timeout_ms(remaining.as_millis().clamp(1, u32::MAX as u128) as u32),
         }
         read_message(&mut self.stream)
     }

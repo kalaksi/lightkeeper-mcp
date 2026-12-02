@@ -5,4 +5,5 @@
 
 pub mod connection;
 pub mod server;
+pub mod ssh;
 pub mod wire;
