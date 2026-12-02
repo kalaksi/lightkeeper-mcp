@@ -4,9 +4,17 @@
  */
 
 use lightkeeper_mcp::connection::ConnectionConfig;
+use lightkeeper_mcp::server::LightkeeperMcp;
+use lightkeeper_mcp::wire::CoreClient;
+use rmcp::{transport::io::stdio, ServiceExt};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = ConnectionConfig::from_env()?;
-    eprintln!("lightkeeper-mcp local socket: {}", config.socket_path.display());
+    let core = CoreClient::connect(&config.socket_path)
+        .map_err(|error| format!("failed to connect to lightkeeper-core at {}: {error}", config.socket_path.display()))?;
+    let service = LightkeeperMcp::new(core);
+    let server = service.serve(stdio()).await?;
+    server.waiting().await?;
     Ok(())
 }

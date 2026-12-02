@@ -1,0 +1,267 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (C) 2026 kalaksi@users.noreply.github.com
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+//! Client for lightkeeper-core's Unix-socket protocol, using the core's own protocol types.
+
+use std::collections::HashSet;
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+pub use lightkeeper::frontend::InvocationEvent;
+pub use lightkeeper::mcp_access::{
+    McpAccessMode,
+    McpCapabilities,
+    McpHostCapability,
+    McpHostStatus,
+    McpModuleCapability,
+    McpMonitorStatus,
+    McpUserParameter,
+};
+pub use lightkeeper::metrics::lmserver::LMSResponse;
+use lightkeeper::remote_core::protocol::{
+    is_compatible_server,
+    read_message,
+    write_message,
+    ClientMessage,
+    ServerMessage,
+    PROTOCOL_MINOR,
+    PROTOCOL_VERSION,
+};
+
+const RPC_WAIT: Duration = Duration::from_secs(10);
+const INVOCATION_WAIT: Duration = Duration::from_secs(120);
+
+enum Transport {
+    Local(UnixStream),
+}
+
+impl Read for Transport {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Transport::Local(stream) => stream.read(buffer),
+        }
+    }
+}
+
+impl Write for Transport {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        match self {
+            Transport::Local(stream) => stream.write(buffer),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Transport::Local(stream) => stream.flush(),
+        }
+    }
+}
+
+pub struct CoreClient {
+    stream: Transport,
+    next_request_id: u64,
+    /// Completions that arrived while waiting on another RPC reply.
+    pending_finished: HashSet<u64>,
+}
+
+impl CoreClient {
+    pub fn connect(socket_path: &Path) -> io::Result<Self> {
+        Self::from_stream(UnixStream::connect(socket_path)?)
+    }
+
+    pub fn from_stream(stream: UnixStream) -> io::Result<Self> {
+        stream.set_write_timeout(Some(RPC_WAIT))?;
+        Self::with_transport(Transport::Local(stream))
+    }
+
+    fn with_transport(stream: Transport) -> io::Result<Self> {
+        let mut client = Self {
+            stream,
+            next_request_id: 1,
+            pending_finished: HashSet::new(),
+        };
+        client.handshake()?;
+        Ok(client)
+    }
+
+    fn handshake(&mut self) -> io::Result<()> {
+        write_message(&mut self.stream, &ClientMessage::Connect { protocol_version: PROTOCOL_VERSION })?;
+        match self.read_message_until(Instant::now() + RPC_WAIT)? {
+            // MCP needs the current minor (GetMcpCapabilities); no downgrade like the desktop.
+            ServerMessage::Connect { protocol_version, .. }
+                if is_compatible_server(protocol_version, PROTOCOL_VERSION, PROTOCOL_MINOR) =>
+            {
+                Ok(())
+            }
+            ServerMessage::Connect { protocol_version, .. } => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("protocol mismatch: core={protocol_version}, mcp requires {PROTOCOL_VERSION}"),
+            )),
+            ServerMessage::Error { code, message, .. } => Err(io::Error::other(format!("core error [{code}]: {message}"))),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, "expected Connect reply")),
+        }
+    }
+
+    fn send(&mut self, message: impl FnOnce(u64) -> ClientMessage) -> io::Result<u64> {
+        let request_id = self.next_request_id;
+        self.next_request_id = self.next_request_id.wrapping_add(1);
+        write_message(&mut self.stream, &message(request_id))?;
+        Ok(request_id)
+    }
+
+    pub fn get_mcp_capabilities(&mut self) -> io::Result<McpCapabilities> {
+        let request_id = self.send(|request_id| ClientMessage::GetMcpCapabilities { request_id })?;
+        self.read_until(Instant::now() + RPC_WAIT, Some(request_id), |message| match message {
+            ServerMessage::McpCapabilities { request_id: reply_id, capabilities } if reply_id == request_id => Ok(Some(capabilities)),
+            other => Err(other),
+        })
+    }
+
+    pub fn get_mcp_host_status(&mut self, host_id: &str) -> io::Result<McpHostStatus> {
+        let host_id = host_id.to_string();
+        let request_id = self.send(|request_id| ClientMessage::GetMcpHostStatus { request_id, host_id })?;
+        self.read_until(Instant::now() + RPC_WAIT, Some(request_id), |message| match message {
+            ServerMessage::McpHostStatus { request_id: reply_id, status } if reply_id == request_id => Ok(Some(status)),
+            other => Err(other),
+        })
+    }
+
+    /// Refresh all MCP-allowed monitors for a host. Returns core invocation ids.
+    pub fn refresh_host_monitors(&mut self, host_id: &str) -> io::Result<Vec<u64>> {
+        let host_id = host_id.to_string();
+        let request_id = self.send(|request_id| ClientMessage::RefreshHostMonitors { request_id, host_id })?;
+        self.await_invocation_ids(request_id)
+    }
+
+    /// Refresh MCP-allowed monitors in one category. Returns core invocation ids.
+    pub fn refresh_monitors_of_category(&mut self, host_id: &str, category: &str) -> io::Result<Vec<u64>> {
+        let (host_id, category) = (host_id.to_string(), category.to_string());
+        let request_id = self.send(|request_id| ClientMessage::RefreshMonitorsOfCategory { request_id, host_id, category })?;
+        self.await_invocation_ids(request_id)
+    }
+
+    fn await_invocation_ids(&mut self, request_id: u64) -> io::Result<Vec<u64>> {
+        self.read_until(Instant::now() + RPC_WAIT, Some(request_id), |message| match message {
+            ServerMessage::RefreshInvocationIds { request_id: reply_id, invocation_ids } if reply_id == request_id => {
+                Ok(Some(invocation_ids))
+            }
+            other => Err(other),
+        })
+    }
+
+    /// Wait until each refresh invocation reports `InvocationEvent` (or timeout).
+    pub fn await_invocations(&mut self, invocation_ids: &[u64]) -> io::Result<()> {
+        let mut pending: HashSet<u64> = invocation_ids.iter().copied().collect();
+        pending.retain(|id| !self.pending_finished.remove(id));
+        if pending.is_empty() {
+            return Ok(());
+        }
+        self.read_until(Instant::now() + INVOCATION_WAIT, None, |message| match message {
+            ServerMessage::InvocationEvent(event) if pending.remove(&event.invocation_id()) => Ok(pending.is_empty().then_some(())),
+            other => Err(other),
+        })
+    }
+
+    pub fn get_metrics(&mut self, host_id: &str, monitor_id: &str, start_time: i64, end_time: i64) -> io::Result<LMSResponse> {
+        let (host_id, monitor_id) = (host_id.to_string(), monitor_id.to_string());
+        let request_id = self.send(|request_id| ClientMessage::GetMetrics {
+            request_id,
+            host_id,
+            monitor_id,
+            start_time,
+            end_time,
+        })?;
+        self.await_chart(request_id)
+    }
+
+    pub fn get_alerts(
+        &mut self,
+        host_id: &str,
+        monitor_id: &str,
+        search_text: &str,
+        start_time: i64,
+        end_time: i64,
+    ) -> io::Result<LMSResponse> {
+        let (host_id, monitor_id, search_text) = (host_id.to_string(), monitor_id.to_string(), search_text.to_string());
+        let request_id = self.send(|request_id| ClientMessage::GetAlerts {
+            request_id,
+            host_id,
+            monitor_id,
+            search_text,
+            start_time,
+            end_time,
+        })?;
+        self.await_chart(request_id)
+    }
+
+    /// lmserver queries can exceed the default RPC wait, so the chart itself gets the invocation wait.
+    fn await_chart(&mut self, request_id: u64) -> io::Result<LMSResponse> {
+        let invocation_id = self.read_until(Instant::now() + RPC_WAIT, Some(request_id), |message| match message {
+            ServerMessage::MetricsQuery { request_id: reply_id, invocation_id } if reply_id == request_id => Ok(Some(invocation_id)),
+            other => Err(other),
+        })?;
+        self.read_until(Instant::now() + INVOCATION_WAIT, Some(request_id), |message| match message {
+            ServerMessage::Chart(response) if response.request_id == invocation_id => Ok(Some(response)),
+            other => Err(other),
+        })
+    }
+
+    /// Reads until `accept` returns `Ok(Some(_))`. `Ok(None)` consumes the message and keeps waiting.
+    /// Messages returned as `Err` get default handling: invocation events are buffered for a later await,
+    /// errors for this request (or unscoped) are returned, and anything else is skipped.
+    fn read_until<T>(
+        &mut self,
+        deadline: Instant,
+        request_id: Option<u64>,
+        mut accept: impl FnMut(ServerMessage) -> Result<Option<T>, ServerMessage>,
+    ) -> io::Result<T> {
+        loop {
+            let message = self.read_message_until(deadline)?;
+            match accept(message) {
+                Ok(Some(value)) => return Ok(value),
+                Ok(None) => {}
+                Err(ServerMessage::InvocationEvent(event)) => self.buffer_invocation_event(event),
+                Err(ServerMessage::Error {
+                    request_id: error_request_id,
+                    code,
+                    message,
+                }) => {
+                    if error_request_id.is_none() || error_request_id == request_id {
+                        return Err(io::Error::other(format!("core error [{code}]: {message}")));
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    fn buffer_invocation_event(&mut self, event: InvocationEvent) {
+        const PENDING_FINISHED_CAP: usize = 1024;
+        if self.pending_finished.len() >= PENDING_FINISHED_CAP {
+            self.pending_finished.clear();
+        }
+        self.pending_finished.insert(event.invocation_id());
+    }
+
+    /// Per-read timeouts restart on every frame, so long waits also need a wall-clock deadline.
+    fn read_message_until(&mut self, deadline: Instant) -> io::Result<ServerMessage> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out waiting for lightkeeper-core"));
+        }
+        match &mut self.stream {
+            Transport::Local(stream) => stream.set_read_timeout(Some(remaining))?,
+        }
+        read_message(&mut self.stream)
+    }
+}
+
+impl Drop for CoreClient {
+    fn drop(&mut self) {
+        let _ = write_message(&mut self.stream, &ClientMessage::Disconnect);
+    }
+}
