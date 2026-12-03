@@ -11,6 +11,11 @@ use rmcp::{transport::io::stdio, ServiceExt};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().skip(1).any(|argument| argument == "--version" || argument == "-V") {
+        println!("lightkeeper-mcp {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+
     let config = ConnectionConfig::from_env()?;
     let core = match config.mode {
         ConnectionMode::Local => CoreClient::connect(&config.socket_path)
@@ -22,6 +27,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let auth = SshAuth {
                 key_path,
                 password_file: config.ssh_password_file.clone(),
+                key_passphrase_file: config.ssh_key_passphrase_file.clone(),
+                key_passphrase: config.ssh_key_passphrase.clone(),
             };
             CoreClient::connect_ssh(host, user, config.ssh_port, &config.socket_path, &auth).map_err(|error| {
                 format!(
