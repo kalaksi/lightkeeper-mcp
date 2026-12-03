@@ -35,6 +35,8 @@ fn ssh_remote_requires_socket_and_key() {
         ("LIGHTKEEPER_MCP_SOCKET", "/custom/mcp.sock"),
         ("LIGHTKEEPER_MCP_SSH_KEY", "/home/agent/.ssh/lk-mcp_ed25519"),
         ("LIGHTKEEPER_MCP_SSH_PASSWORD_FILE", "/run/secrets/lk-mcp-password"),
+        ("LIGHTKEEPER_MCP_SSH_KEY_PASSPHRASE_FILE", "/run/secrets/lk-mcp-passphrase"),
+        ("LIGHTKEEPER_MCP_SSH_KEY_PASSPHRASE", "secret"),
     ])
     .unwrap();
     assert_eq!(config.mode, ConnectionMode::Remote);
@@ -50,6 +52,11 @@ fn ssh_remote_requires_socket_and_key() {
         config.ssh_password_file.as_deref(),
         Some(PathBuf::from("/run/secrets/lk-mcp-password").as_path())
     );
+    assert_eq!(
+        config.ssh_key_passphrase_file.as_deref(),
+        Some(PathBuf::from("/run/secrets/lk-mcp-passphrase").as_path())
+    );
+    assert_eq!(config.ssh_key_passphrase.as_deref(), Some("secret"));
 }
 
 #[test]

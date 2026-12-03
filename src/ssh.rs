@@ -4,7 +4,8 @@
  */
 
 //! Embedded ssh2 client for remote mcp.sock (direct-streamlocal).
-//! Dedicated private key required; optional password from a file. No agent / default ids / prompts.
+//! Dedicated private key required, optionally unlocked through ssh-agent (only that key) or a passphrase.
+//! Optional password from a file. No default ids / prompts.
 
 use std::fs;
 use std::io;
@@ -19,6 +20,8 @@ const SSH_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct SshAuth {
     pub key_path: PathBuf,
     pub password_file: Option<PathBuf>,
+    pub key_passphrase_file: Option<PathBuf>,
+    pub key_passphrase: Option<String>,
 }
 
 pub struct SshStreamLocal {
@@ -94,8 +97,19 @@ fn authenticate(session: &Session, user: &str, auth: &SshAuth) -> io::Result<()>
             format!("SSH private key not found: {}", auth.key_path.display()),
         ));
     }
-    // Dedicated key only (no agent / default id_*). Unencrypted keys use passphrase None.
-    if session.userauth_pubkey_file(user, None, &auth.key_path, None).is_ok() && session.authenticated() {
+    let passphrase = match &auth.key_passphrase_file {
+        Some(path) => Some(read_secret_file(path)?),
+        None => auth.key_passphrase.clone(),
+    };
+    // Dedicated key only (no default id_*). Unencrypted keys use passphrase None.
+    if session
+        .userauth_pubkey_file(user, None, &auth.key_path, passphrase.as_deref())
+        .is_ok()
+        && session.authenticated()
+    {
+        return Ok(());
+    }
+    if authenticate_with_agent(session, user, &auth.key_path) && session.authenticated() {
         return Ok(());
     }
     if let Some(password_file) = &auth.password_file {
@@ -115,10 +129,57 @@ fn authenticate(session: &Session, user: &str, auth: &SshAuth) -> io::Result<()>
     Err(io::Error::new(
         io::ErrorKind::PermissionDenied,
         format!(
-            "SSH auth failed for {user} with key {} (set LIGHTKEEPER_MCP_SSH_PASSWORD_FILE for password auth)",
+            "SSH auth failed for {user} with key {} (tried the key file and ssh-agent). For a passphrase-protected key, \
+             add it to ssh-agent or set LIGHTKEEPER_MCP_SSH_KEY_PASSPHRASE_FILE",
             auth.key_path.display()
         ),
     ))
+}
+
+/// Uses only the agent identity matching `<key_path>.pub`, not every key loaded in the agent.
+fn authenticate_with_agent(session: &Session, user: &str, key_path: &Path) -> bool {
+    let mut public_key_path = key_path.as_os_str().to_owned();
+    public_key_path.push(".pub");
+    let Ok(public_key) = fs::read_to_string(&public_key_path)
+    else {
+        return false;
+    };
+    let Some(public_key_base64) = public_key.split_whitespace().nth(1)
+    else {
+        return false;
+    };
+    let Ok(mut agent) = session.agent()
+    else {
+        return false;
+    };
+    if agent.connect().is_err() || agent.list_identities().is_err() {
+        return false;
+    }
+    let authenticated = agent
+        .identities()
+        .unwrap_or_default()
+        .iter()
+        .find(|identity| encode_base64(identity.blob()) == public_key_base64)
+        .is_some_and(|identity| agent.userauth(user, identity).is_ok());
+    let _ = agent.disconnect();
+    authenticated
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let value = chunk.iter().enumerate().fold(0u32, |value, (index, byte)| value | ((*byte as u32) << (16 - 8 * index)));
+        for index in 0..4 {
+            if index <= chunk.len() {
+                encoded.push(ALPHABET[((value >> (18 - 6 * index)) & 0x3f) as usize] as char);
+            }
+            else {
+                encoded.push('=');
+            }
+        }
+    }
+    encoded
 }
 
 fn read_secret_file(path: &Path) -> io::Result<String> {

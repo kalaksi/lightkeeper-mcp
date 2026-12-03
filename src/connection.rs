@@ -23,6 +23,14 @@ pub struct ConnectionConfig {
     pub ssh_key_path: Option<PathBuf>,
     /// Optional file whose contents are the SSH password (`LIGHTKEEPER_MCP_SSH_PASSWORD_FILE`).
     pub ssh_password_file: Option<PathBuf>,
+    /// Optional file containing the private key passphrase (`LIGHTKEEPER_MCP_SSH_KEY_PASSPHRASE_FILE`).
+    /// Anyone who can read the file can unlock the key, so prefer ssh-agent unless the file comes from a
+    /// secret store (e.g. systemd credentials or container secrets).
+    pub ssh_key_passphrase_file: Option<PathBuf>,
+    /// Private key passphrase (`LIGHTKEEPER_MCP_SSH_KEY_PASSPHRASE`). Least secure option: it is usually stored in
+    /// plain text in the MCP client's configuration and is visible to processes that can read this process's
+    /// environment. Ignored if `ssh_key_passphrase_file` is set.
+    pub ssh_key_passphrase: Option<String>,
 }
 
 impl ConnectionConfig {
@@ -70,6 +78,11 @@ impl ConnectionConfig {
                     .get("LIGHTKEEPER_MCP_SSH_PASSWORD_FILE")
                     .filter(|path| !path.is_empty())
                     .map(PathBuf::from);
+                let ssh_key_passphrase_file = map
+                    .get("LIGHTKEEPER_MCP_SSH_KEY_PASSPHRASE_FILE")
+                    .filter(|path| !path.is_empty())
+                    .map(PathBuf::from);
+                let ssh_key_passphrase = map.get("LIGHTKEEPER_MCP_SSH_KEY_PASSPHRASE").filter(|value| !value.is_empty()).cloned();
                 return Ok(Self {
                     mode: ConnectionMode::Remote,
                     socket_path,
@@ -78,6 +91,8 @@ impl ConnectionConfig {
                     ssh_port,
                     ssh_key_path: Some(ssh_key_path),
                     ssh_password_file,
+                    ssh_key_passphrase_file,
+                    ssh_key_passphrase,
                 });
             }
         }
@@ -95,6 +110,8 @@ impl ConnectionConfig {
             ssh_port: 22,
             ssh_key_path: None,
             ssh_password_file: None,
+            ssh_key_passphrase_file: None,
+            ssh_key_passphrase: None,
         })
     }
 }
