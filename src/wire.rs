@@ -26,7 +26,9 @@ use lightkeeper::remote_core::protocol::{
     read_message,
     write_message,
     ClientMessage,
+    RemoteErrorCode,
     ServerMessage,
+    PROTOCOL_MAJOR,
     PROTOCOL_MINOR,
     PROTOCOL_VERSION,
 };
@@ -117,6 +119,11 @@ impl CoreClient {
                 io::ErrorKind::InvalidData,
                 format!("protocol mismatch: core={protocol_version}, mcp requires {PROTOCOL_VERSION}"),
             )),
+            ServerMessage::Error { code: RemoteErrorCode::UnsupportedVersion, message, .. } => Err(io::Error::other(format!(
+                "{message} lightkeeper-mcp {} requires protocol {PROTOCOL_MAJOR}.{PROTOCOL_MINOR}. \
+                 Update lightkeeper-core or use a lightkeeper-mcp release that matches it.",
+                env!("CARGO_PKG_VERSION"),
+            ))),
             ServerMessage::Error { code, message, .. } => Err(io::Error::other(format!("core error [{code}]: {message}"))),
             _ => Err(io::Error::new(io::ErrorKind::InvalidData, "expected Connect reply")),
         }
