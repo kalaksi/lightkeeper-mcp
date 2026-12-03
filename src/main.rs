@@ -17,7 +17,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|error| format!("failed to connect to lightkeeper-core at {}: {error}", config.socket_path.display()))?,
         ConnectionMode::Remote => {
             let host = config.ssh_host.as_deref().unwrap_or_default();
-            let user = config.ssh_user.as_deref().unwrap_or("lk-mcp");
+            let user = config.ssh_user.as_deref().unwrap_or("lightkeeper-mcp");
             let key_path = config.ssh_key_path.ok_or("remote mode missing LIGHTKEEPER_MCP_SSH_KEY")?;
             let auth = SshAuth {
                 key_path,

@@ -45,7 +45,7 @@ impl ConnectionConfig {
 
         if let Some(host) = map.get("LIGHTKEEPER_MCP_SSH_HOST") {
             if !host.is_empty() {
-                let ssh_user = map.get("LIGHTKEEPER_MCP_SSH_USER").cloned().unwrap_or_else(|| "lk-mcp".to_string());
+                let ssh_user = map.get("LIGHTKEEPER_MCP_SSH_USER").cloned().unwrap_or_else(|| "lightkeeper-mcp".to_string());
                 let ssh_port = map
                     .get("LIGHTKEEPER_MCP_SSH_PORT")
                     .map(|value| value.parse::<u16>())
