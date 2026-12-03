@@ -99,10 +99,10 @@ impl ConnectionConfig {
     }
 }
 
-/// Same layout as `CoreRuntime::default_mcp_socket_path` (`{data_dir}/mcp/mcp.sock`).
+/// Same layout as `CoreRuntime::default_mcp_socket_path` (`{data_dir}/mcp.sock`).
 fn default_local_socket_path(map: &std::collections::HashMap<String, String>) -> Result<PathBuf, String> {
     if let Some(data_dir) = map.get("LIGHTKEEPER_DATA_DIR") {
-        return Ok(PathBuf::from(data_dir).join("mcp").join("mcp.sock"));
+        return Ok(PathBuf::from(data_dir).join("mcp.sock"));
     }
 
     let data_home = map
@@ -123,5 +123,5 @@ fn default_local_socket_path(map: &std::collections::HashMap<String, String>) ->
     else {
         base.join("lightkeeper")
     };
-    Ok(data_dir.join("mcp").join("mcp.sock"))
+    Ok(data_dir.join("mcp.sock"))
 }

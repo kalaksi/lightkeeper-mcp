@@ -11,14 +11,14 @@ use lightkeeper_mcp::connection::{ConnectionConfig, ConnectionMode};
 fn default_is_local_under_xdg_data_home() {
     let config = ConnectionConfig::from_vars([("XDG_DATA_HOME", "/tmp/lk-xdg-data")]).unwrap();
     assert_eq!(config.mode, ConnectionMode::Local);
-    assert_eq!(config.socket_path, PathBuf::from("/tmp/lk-xdg-data/lightkeeper/mcp/mcp.sock"));
+    assert_eq!(config.socket_path, PathBuf::from("/tmp/lk-xdg-data/lightkeeper/mcp.sock"));
 }
 
 #[test]
 fn lightkeeper_data_dir_overrides_xdg() {
     let config =
         ConnectionConfig::from_vars([("LIGHTKEEPER_DATA_DIR", "/var/lib/lk-core"), ("XDG_DATA_HOME", "/tmp/ignored")]).unwrap();
-    assert_eq!(config.socket_path, PathBuf::from("/var/lib/lk-core/mcp/mcp.sock"));
+    assert_eq!(config.socket_path, PathBuf::from("/var/lib/lk-core/mcp.sock"));
 }
 
 #[test]
