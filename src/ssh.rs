@@ -189,11 +189,11 @@ fn read_secret_file(path: &Path) -> io::Result<String> {
 }
 
 fn verify_known_host(session: &Session, host: &str, port: u16) -> io::Result<()> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+    let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
     else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "HOME is unset; cannot verify SSH known_hosts",
+            "HOME and USERPROFILE are unset; cannot verify SSH known_hosts",
         ));
     };
     let known_hosts_path = home.join(".ssh").join("known_hosts");

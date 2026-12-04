@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -39,6 +40,7 @@ const RPC_WAIT: Duration = Duration::from_secs(10);
 const INVOCATION_WAIT: Duration = Duration::from_secs(120);
 
 enum Transport {
+    #[cfg(unix)]
     Local(UnixStream),
     Remote(SshStreamLocal),
 }
@@ -46,6 +48,7 @@ enum Transport {
 impl Read for Transport {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         match self {
+            #[cfg(unix)]
             Transport::Local(stream) => stream.read(buffer),
             Transport::Remote(ssh) => ssh.channel_mut().read(buffer),
         }
@@ -55,6 +58,7 @@ impl Read for Transport {
 impl Write for Transport {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         match self {
+            #[cfg(unix)]
             Transport::Local(stream) => stream.write(buffer),
             Transport::Remote(ssh) => ssh.channel_mut().write(buffer),
         }
@@ -62,6 +66,7 @@ impl Write for Transport {
 
     fn flush(&mut self) -> io::Result<()> {
         match self {
+            #[cfg(unix)]
             Transport::Local(stream) => stream.flush(),
             Transport::Remote(ssh) => ssh.channel_mut().flush(),
         }
@@ -80,10 +85,17 @@ pub struct CoreClient {
 }
 
 impl CoreClient {
+    #[cfg(unix)]
     pub fn connect(socket_path: &Path) -> io::Result<Self> {
         Self::from_stream(UnixStream::connect(socket_path)?)
     }
 
+    #[cfg(not(unix))]
+    pub fn connect(_socket_path: &Path) -> io::Result<Self> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "local mode requires Unix sockets; use remote (SSH) mode"))
+    }
+
+    #[cfg(unix)]
     pub fn from_stream(stream: UnixStream) -> io::Result<Self> {
         stream.set_write_timeout(Some(RPC_WAIT))?;
         Self::with_transport(Transport::Local(stream))
@@ -315,6 +327,7 @@ impl CoreClient {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out waiting for lightkeeper-core"));
         }
         match &mut self.stream {
+            #[cfg(unix)]
             Transport::Local(stream) => stream.set_read_timeout(Some(remaining))?,
             Transport::Remote(ssh) => ssh.set_timeout_ms(remaining.as_millis().clamp(1, u32::MAX as u128) as u32),
         }
