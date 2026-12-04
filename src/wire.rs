@@ -50,7 +50,7 @@ impl Read for Transport {
         match self {
             #[cfg(unix)]
             Transport::Local(stream) => stream.read(buffer),
-            Transport::Remote(ssh) => ssh.channel_mut().read(buffer),
+            Transport::Remote(ssh) => ssh.read(buffer),
         }
     }
 }
@@ -60,7 +60,7 @@ impl Write for Transport {
         match self {
             #[cfg(unix)]
             Transport::Local(stream) => stream.write(buffer),
-            Transport::Remote(ssh) => ssh.channel_mut().write(buffer),
+            Transport::Remote(ssh) => ssh.write(buffer),
         }
     }
 
@@ -68,7 +68,7 @@ impl Write for Transport {
         match self {
             #[cfg(unix)]
             Transport::Local(stream) => stream.flush(),
-            Transport::Remote(ssh) => ssh.channel_mut().flush(),
+            Transport::Remote(ssh) => ssh.flush(),
         }
     }
 }

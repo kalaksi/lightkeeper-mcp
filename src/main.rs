@@ -32,7 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             CoreClient::connect_ssh(host, user, config.ssh_port, &config.socket_path, &auth).map_err(|error| {
                 format!(
-                    "failed to connect via ssh2 {user}@{host}:{} to {}: {error}",
+                    "failed to connect via SSH {user}@{host}:{} to {}: {error}",
                     config.ssh_port,
                     config.socket_path.display()
                 )
