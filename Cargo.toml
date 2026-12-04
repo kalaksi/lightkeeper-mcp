@@ -2,17 +2,17 @@
 name = "lightkeeper-mcp"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "AGPL-3.0-or-later"
 description = "MCP server for Lightkeeper (agent-side)"
 repository = "https://github.com/kalaksi/lightkeeper-mcp"
 
 [dependencies]
-# rmcp pulls uuid; 1.27+ needs rustc 1.89 which is above our MSRV.
+# Keep uuid below 1.27 until we intentionally refresh the lockfile.
 uuid = "=1.26.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# 0.64+ needs rustc 1.89. ring backend avoids aws-lc's cmake/NASM build requirements.
+# ring backend avoids aws-lc's cmake/NASM build requirements.
 russh = { version = "~0.63.1", default-features = false, features = ["ring", "rsa"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "sync", "time"] }
 

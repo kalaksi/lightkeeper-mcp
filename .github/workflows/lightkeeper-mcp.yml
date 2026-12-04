@@ -72,12 +72,12 @@ jobs:
       - name: Install Rust
         if: matrix.os != 'windows'
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.88
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.89
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Install Rust (Windows)
         if: matrix.os == 'windows'
-        run: rustup toolchain install 1.88 --profile minimal && rustup default 1.88
+        run: rustup toolchain install 1.89 --profile minimal && rustup default 1.89
 
       - name: Build lightkeeper-mcp
         run: cargo build --release --locked --bin lightkeeper-mcp
