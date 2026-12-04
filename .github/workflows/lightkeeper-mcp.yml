@@ -63,18 +63,11 @@ jobs:
         if: matrix.os == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential perl zstd
+          sudo apt-get install -y --no-install-recommends build-essential zstd
 
       - name: Install build dependencies (macOS)
         if: matrix.os == 'macos'
         run: command -v zstd || brew install zstd
-
-      - name: Install Strawberry Perl (Windows)
-        # Git Bash's perl is incomplete; openssl-src needs Strawberry Perl for Configure.
-        if: matrix.os == 'windows'
-        run: |
-          choco install strawberryperl --no-progress -y
-          echo "/c/Strawberry/perl/bin" >> "$GITHUB_PATH"
 
       - name: Install Rust
         if: matrix.os != 'windows'
@@ -87,14 +80,7 @@ jobs:
         run: rustup toolchain install 1.88 --profile minimal && rustup default 1.88
 
       - name: Build lightkeeper-mcp
-        run: |
-          if [ "${{ matrix.os }}" = "windows" ]; then
-            export PATH="/c/Strawberry/perl/bin:$PATH"
-            hash -r
-            command -v perl
-            perl -v | head -2
-          fi
-          cargo build --release --locked --bin lightkeeper-mcp
+        run: cargo build --release --locked --bin lightkeeper-mcp
 
       - name: Package
         run: |
