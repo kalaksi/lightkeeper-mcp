@@ -41,6 +41,8 @@ jobs:
           files=(
             artifacts/**/lightkeeper-mcp-*.tar.zst
             artifacts/**/lightkeeper-mcp-*.tar.zst.sha256
+            artifacts/**/lightkeeper-mcp-*.zip
+            artifacts/**/lightkeeper-mcp-*.zip.sha256
             version.json
           )
           [ "${#files[@]}" -gt 0 ] || { echo "No release assets found" >&2; exit 1; }

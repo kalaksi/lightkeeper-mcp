@@ -15,12 +15,12 @@ permissions:
 
 jobs:
   build:
-    name: build-${{ matrix.arch }}
+    name: build-${{ matrix.arch }}-${{ matrix.os }}
     permissions:
       contents: read
       id-token: write
       attestations: write
-    # Oldest supported runners to keep the required glibc version low (2.35).
+    # Oldest supported Linux runners to keep the required glibc version low (2.35).
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -28,8 +28,23 @@ jobs:
         include:
           - runner: ubuntu-22.04
             arch: x86_64
+            os: linux
           - runner: ubuntu-22.04-arm
             arch: aarch64
+            os: linux
+          - runner: macos-15-intel
+            arch: x86_64
+            os: macos
+          - runner: macos-14
+            arch: aarch64
+            os: macos
+          - runner: windows-latest
+            arch: x86_64
+            os: windows
+
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - name: Checkout
@@ -44,51 +59,78 @@ jobs:
           [ "${GITHUB_REF_NAME}" = "v${VERSION}" ] || { echo "Tag ${GITHUB_REF_NAME} != v${VERSION}" >&2; exit 1; }
 
       - name: Install build dependencies
+        if: matrix.os == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential perl zstd
 
+      - name: Install build dependencies (macOS)
+        if: matrix.os == 'macos'
+        run: command -v zstd || brew install zstd
+
       - name: Install Rust
+        if: matrix.os != 'windows'
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.88
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
+      - name: Install Rust (Windows)
+        if: matrix.os == 'windows'
+        run: rustup toolchain install 1.88 --profile minimal && rustup default 1.88
+
       - name: Build lightkeeper-mcp
         run: cargo build --release --locked --bin lightkeeper-mcp
 
-      - name: Package tarball
+      - name: Package
         run: |
           set -euo pipefail
           VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-          STAGE="lightkeeper-mcp-${VERSION}-${{ matrix.arch }}-linux"
+          STAGE="lightkeeper-mcp-${VERSION}-${{ matrix.arch }}-${{ matrix.os }}"
+          BIN="lightkeeper-mcp"
+          [ "${{ matrix.os }}" = "windows" ] && BIN="lightkeeper-mcp.exe"
           mkdir -p "${STAGE}"
-          cp target/release/lightkeeper-mcp "${STAGE}/"
-          strip --strip-unneeded "${STAGE}/lightkeeper-mcp"
+          cp "target/release/${BIN}" "${STAGE}/"
+          case "${{ matrix.os }}" in
+            linux) strip --strip-unneeded "${STAGE}/${BIN}" ;;
+            macos) strip -x "${STAGE}/${BIN}" ;;
+          esac
           cp LICENSE "${STAGE}/"
+          if [ "${{ matrix.os }}" = "windows" ]; then
+            INSTALL="Copy lightkeeper-mcp.exe to a directory of your choice. Only remote (SSH) mode is supported on Windows."
+          else
+            INSTALL="install -Dm755 lightkeeper-mcp ~/.local/bin/lightkeeper-mcp"
+          fi
           cat > "${STAGE}/README.txt" <<EOF
-          lightkeeper-mcp ${VERSION} (${{ matrix.arch }})
+          lightkeeper-mcp ${VERSION} (${{ matrix.arch }}-${{ matrix.os }})
 
           Install (user-local, no root):
-            install -Dm755 lightkeeper-mcp ~/.local/bin/lightkeeper-mcp
+            ${INSTALL}
 
           Then add it to your MCP client's configuration (mcpServers) with "command" pointing to the binary.
           See https://github.com/kalaksi/lightkeeper-mcp for the environment variables.
           EOF
-          tar -cf - "${STAGE}" | zstd -19 -o "${STAGE}.tar.zst"
-          sha256sum "${STAGE}.tar.zst" > "${STAGE}.tar.zst.sha256"
+          if [ "${{ matrix.os }}" = "windows" ]; then
+            ARCHIVE="${STAGE}.zip"
+            7z a -tzip "${ARCHIVE}" "${STAGE}" >/dev/null
+          else
+            ARCHIVE="${STAGE}.tar.zst"
+            tar -cf - "${STAGE}" | zstd -19 -o "${ARCHIVE}"
+          fi
+          if command -v sha256sum >/dev/null; then sha256sum "${ARCHIVE}"; else shasum -a 256 "${ARCHIVE}"; fi > "${ARCHIVE}.sha256"
+          echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
 
-      - name: Attest tarball provenance
+      - name: Attest archive provenance
         # actions/attest@v4
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
-          subject-path: lightkeeper-mcp-*-${{ matrix.arch }}-linux.tar.zst
+          subject-path: ${{ env.ARCHIVE }}
 
       - name: Upload artifact
         # actions/upload-artifact@v7
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: lightkeeper-mcp-${{ matrix.arch }}
+          name: lightkeeper-mcp-${{ matrix.arch }}-${{ matrix.os }}
           path: |
-            lightkeeper-mcp-*-${{ matrix.arch }}-linux.tar.zst
-            lightkeeper-mcp-*-${{ matrix.arch }}-linux.tar.zst.sha256
+            ${{ env.ARCHIVE }}
+            ${{ env.ARCHIVE }}.sha256
           if-no-files-found: error
