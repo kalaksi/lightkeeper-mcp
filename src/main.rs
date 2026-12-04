@@ -29,6 +29,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 password_file: config.ssh_password_file.clone(),
                 key_passphrase_file: config.ssh_key_passphrase_file.clone(),
                 key_passphrase: config.ssh_key_passphrase.clone(),
+                host_key: config.ssh_host_key.clone(),
             };
             CoreClient::connect_ssh(host, user, config.ssh_port, &config.socket_path, &auth).map_err(|error| {
                 format!(

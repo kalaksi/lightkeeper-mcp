@@ -31,6 +31,9 @@ pub struct ConnectionConfig {
     /// plain text in the MCP client's configuration and is visible to processes that can read this process's
     /// environment. Ignored if `ssh_key_passphrase_file` is set.
     pub ssh_key_passphrase: Option<String>,
+    /// Expected SSH host key (`LIGHTKEEPER_MCP_SSH_HOST_KEY`): OpenSSH `.pub` / known_hosts line or raw base64.
+    /// When set, the server key must match. `~/.ssh/known_hosts` is still checked when present.
+    pub ssh_host_key: Option<String>,
 }
 
 impl ConnectionConfig {
@@ -83,6 +86,7 @@ impl ConnectionConfig {
                     .filter(|path| !path.is_empty())
                     .map(PathBuf::from);
                 let ssh_key_passphrase = map.get("LIGHTKEEPER_MCP_SSH_KEY_PASSPHRASE").filter(|value| !value.is_empty()).cloned();
+                let ssh_host_key = map.get("LIGHTKEEPER_MCP_SSH_HOST_KEY").filter(|value| !value.is_empty()).cloned();
                 return Ok(Self {
                     mode: ConnectionMode::Remote,
                     socket_path,
@@ -93,6 +97,7 @@ impl ConnectionConfig {
                     ssh_password_file,
                     ssh_key_passphrase_file,
                     ssh_key_passphrase,
+                    ssh_host_key,
                 });
             }
         }
@@ -112,6 +117,7 @@ impl ConnectionConfig {
             ssh_password_file: None,
             ssh_key_passphrase_file: None,
             ssh_key_passphrase: None,
+            ssh_host_key: None,
         })
     }
 }

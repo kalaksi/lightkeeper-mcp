@@ -3,10 +3,6 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-//! Embedded russh client for remote mcp.sock (direct-streamlocal).
-//! Dedicated private key required, optionally unlocked through ssh-agent (only that key) or a passphrase.
-//! Optional password from a file. No default ids / prompts.
-
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -27,6 +23,8 @@ pub struct SshAuth {
     pub password_file: Option<PathBuf>,
     pub key_passphrase_file: Option<PathBuf>,
     pub key_passphrase: Option<String>,
+    /// Expected host key from `LIGHTKEEPER_MCP_SSH_HOST_KEY` (`.pub` / known_hosts line or raw base64).
+    pub host_key: Option<String>,
 }
 
 /// The SSH session runs on its own thread and runtime so that sync `Read` / `Write` work from async callers too.
@@ -150,6 +148,7 @@ async fn pump(
 struct KnownHostsCheck {
     host: String,
     port: u16,
+    expected_host_key: Option<keys::PublicKey>,
 }
 
 impl client::Handler for KnownHostsCheck {
@@ -160,19 +159,45 @@ impl client::Handler for KnownHostsCheck {
         else {
             return Err(SshError(io::Error::other("SSH host certificates are not supported")));
         };
-        let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+        let (host, port) = (&self.host, self.port);
+        if let Some(expected) = &self.expected_host_key {
+            if key != expected {
+                return Err(SshError(io::Error::new(
+                    io::ErrorKind::ConnectionRefused,
+                    format!("SSH host key for {host}:{port} does not match LIGHTKEEPER_MCP_SSH_HOST_KEY"),
+                )));
+            }
+        }
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        let known_hosts_path = home.as_ref().map(|home| home.join(".ssh").join("known_hosts"));
+        let Some(known_hosts_path) = known_hosts_path.filter(|path| path.is_file())
         else {
+            if self.expected_host_key.is_some() {
+                return Ok(true);
+            }
+            if home.is_none() {
+                return Err(SshError(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "HOME and USERPROFILE are unset; set LIGHTKEEPER_MCP_SSH_HOST_KEY or known_hosts home",
+                )));
+            }
             return Err(SshError(io::Error::new(
-                io::ErrorKind::NotFound,
-                "HOME and USERPROFILE are unset; cannot verify SSH known_hosts",
+                io::ErrorKind::ConnectionRefused,
+                format!(
+                    "SSH host key for {host}:{port} not in known_hosts; set LIGHTKEEPER_MCP_SSH_HOST_KEY or add it with ssh"
+                ),
             )));
         };
-        let (host, port) = (&self.host, self.port);
-        match keys::check_known_hosts_path(host, port, key, home.join(".ssh").join("known_hosts")) {
+        match keys::check_known_hosts_path(host, port, key, known_hosts_path) {
             Ok(true) => Ok(true),
+            Ok(false) if self.expected_host_key.is_some() => Ok(true),
             Ok(false) => Err(SshError(io::Error::new(
                 io::ErrorKind::ConnectionRefused,
-                format!("SSH host key for {host}:{port} not in known_hosts; add it with ssh first"),
+                format!(
+                    "SSH host key for {host}:{port} not in known_hosts; set LIGHTKEEPER_MCP_SSH_HOST_KEY or add it with ssh"
+                ),
             ))),
             Err(keys::Error::KeyChanged { .. }) => Err(SshError(io::Error::new(
                 io::ErrorKind::ConnectionRefused,
@@ -199,7 +224,12 @@ async fn open_channel(
     remote: &str,
     auth: &SshAuth,
 ) -> io::Result<(Handle<KnownHostsCheck>, Channel<client::Msg>)> {
-    let handler = KnownHostsCheck { host: host.to_string(), port };
+    let expected_host_key = auth.host_key.as_deref().map(parse_expected_host_key).transpose()?;
+    let handler = KnownHostsCheck {
+        host: host.to_string(),
+        port,
+        expected_host_key,
+    };
     let mut session = client::connect(Arc::new(client::Config::default()), (host, port), handler)
         .await
         .map_err(|error| error.0)?;
@@ -209,6 +239,33 @@ async fn open_channel(
         .await
         .map_err(|error| io::Error::other(format!("direct-streamlocal to {remote} failed: {error}")))?;
     Ok((session, channel))
+}
+
+/// Accepts a `.pub` line, a known_hosts line, or raw OpenSSH public-key base64.
+fn parse_expected_host_key(value: &str) -> io::Result<keys::PublicKey> {
+    let parts: Vec<&str> = value.split_whitespace().collect();
+    for (index, part) in parts.iter().enumerate() {
+        if is_openssh_key_type(part) {
+            if let Some(base64) = parts.get(index + 1) {
+                if let Ok(key) = keys::parse_public_key_base64(base64) {
+                    return Ok(key);
+                }
+            }
+        }
+    }
+    for part in &parts {
+        if let Ok(key) = keys::parse_public_key_base64(part) {
+            return Ok(key);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "invalid LIGHTKEEPER_MCP_SSH_HOST_KEY (expected OpenSSH .pub / known_hosts line or key base64)",
+    ))
+}
+
+fn is_openssh_key_type(value: &str) -> bool {
+    value.starts_with("ssh-") || value.starts_with("ecdsa-") || value.starts_with("sk-")
 }
 
 async fn authenticate(session: &mut Handle<KnownHostsCheck>, user: &str, auth: &SshAuth) -> io::Result<()> {
