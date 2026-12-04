@@ -35,7 +35,8 @@ jobs:
           - runner: macos-15-intel
             arch: x86_64
             os: macos
-          - runner: macos-14
+          # macos-14 retired (Nov 2026); macos-15 is the arm64 image paired with macos-15-intel.
+          - runner: macos-15
             arch: aarch64
             os: macos
           - runner: windows-latest
@@ -68,6 +69,13 @@ jobs:
         if: matrix.os == 'macos'
         run: command -v zstd || brew install zstd
 
+      - name: Install Strawberry Perl (Windows)
+        # Git Bash's perl is incomplete; openssl-src needs Strawberry Perl for Configure.
+        if: matrix.os == 'windows'
+        run: |
+          choco install strawberryperl --no-progress -y
+          echo "/c/Strawberry/perl/bin" >> "$GITHUB_PATH"
+
       - name: Install Rust
         if: matrix.os != 'windows'
         run: |
@@ -79,7 +87,14 @@ jobs:
         run: rustup toolchain install 1.88 --profile minimal && rustup default 1.88
 
       - name: Build lightkeeper-mcp
-        run: cargo build --release --locked --bin lightkeeper-mcp
+        run: |
+          if [ "${{ matrix.os }}" = "windows" ]; then
+            export PATH="/c/Strawberry/perl/bin:$PATH"
+            hash -r
+            command -v perl
+            perl -v | head -2
+          fi
+          cargo build --release --locked --bin lightkeeper-mcp
 
       - name: Package
         run: |
