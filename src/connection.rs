@@ -19,7 +19,7 @@ pub struct ConnectionConfig {
     pub ssh_host: Option<String>,
     pub ssh_user: Option<String>,
     pub ssh_port: u16,
-    /// Private key for remote mode (`LIGHTKEEPER_MCP_SSH_KEY`). Required when remote.
+    /// Private key for remote mode (`LIGHTKEEPER_MCP_SSH_KEY_FILE`). Required when remote.
     pub ssh_key_path: Option<PathBuf>,
     /// Optional file whose contents are the SSH password (`LIGHTKEEPER_MCP_SSH_PASSWORD_FILE`).
     pub ssh_password_file: Option<PathBuf>,
@@ -71,10 +71,10 @@ impl ConnectionConfig {
                         );
                     }
                 };
-                let ssh_key_path = match map.get("LIGHTKEEPER_MCP_SSH_KEY").filter(|path| !path.is_empty()) {
+                let ssh_key_path = match map.get("LIGHTKEEPER_MCP_SSH_KEY_FILE").filter(|path| !path.is_empty()) {
                     Some(path) => PathBuf::from(path),
                     None => {
-                        return Err("remote mode requires LIGHTKEEPER_MCP_SSH_KEY (path to the dedicated private key)".to_string());
+                        return Err("remote mode requires LIGHTKEEPER_MCP_SSH_KEY_FILE (path to the dedicated private key)".to_string());
                     }
                 };
                 let ssh_password_file = map

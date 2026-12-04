@@ -33,7 +33,7 @@ fn ssh_remote_requires_socket_and_key() {
         ("LIGHTKEEPER_MCP_SSH_HOST", "core.example"),
         ("LIGHTKEEPER_MCP_SSH_USER", "lk-mcp"),
         ("LIGHTKEEPER_MCP_SOCKET", "/custom/mcp.sock"),
-        ("LIGHTKEEPER_MCP_SSH_KEY", "/home/agent/.ssh/lk-mcp_ed25519"),
+        ("LIGHTKEEPER_MCP_SSH_KEY_FILE", "/home/agent/.ssh/lk-mcp_ed25519"),
         ("LIGHTKEEPER_MCP_SSH_PASSWORD_FILE", "/run/secrets/lk-mcp-password"),
         ("LIGHTKEEPER_MCP_SSH_KEY_PASSPHRASE_FILE", "/run/secrets/lk-mcp-passphrase"),
         ("LIGHTKEEPER_MCP_SSH_KEY_PASSPHRASE", "secret"),
@@ -68,7 +68,7 @@ fn ssh_remote_requires_socket_and_key() {
 fn ssh_remote_without_socket_is_an_error() {
     let error = ConnectionConfig::from_vars([
         ("LIGHTKEEPER_MCP_SSH_HOST", "core.example"),
-        ("LIGHTKEEPER_MCP_SSH_KEY", "/home/agent/.ssh/lk-mcp_ed25519"),
+        ("LIGHTKEEPER_MCP_SSH_KEY_FILE", "/home/agent/.ssh/lk-mcp_ed25519"),
     ])
     .unwrap_err();
     assert!(error.contains("LIGHTKEEPER_MCP_SOCKET"), "{error}");
@@ -81,5 +81,5 @@ fn ssh_remote_without_key_is_an_error() {
         ("LIGHTKEEPER_MCP_SOCKET", "/custom/mcp.sock"),
     ])
     .unwrap_err();
-    assert!(error.contains("LIGHTKEEPER_MCP_SSH_KEY"), "{error}");
+    assert!(error.contains("LIGHTKEEPER_MCP_SSH_KEY_FILE"), "{error}");
 }

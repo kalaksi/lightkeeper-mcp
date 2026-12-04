@@ -23,7 +23,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ConnectionMode::Remote => {
             let host = config.ssh_host.as_deref().unwrap_or_default();
             let user = config.ssh_user.as_deref().unwrap_or("lightkeeper-mcp");
-            let key_path = config.ssh_key_path.ok_or("remote mode missing LIGHTKEEPER_MCP_SSH_KEY")?;
+            let key_path = config.ssh_key_path.ok_or("remote mode missing LIGHTKEEPER_MCP_SSH_KEY_FILE")?;
             let auth = SshAuth {
                 key_path,
                 password_file: config.ssh_password_file.clone(),
