@@ -84,7 +84,7 @@ struct MetricsArg {
     monitor: String,
     /// Range start as Unix seconds.
     start_time: i64,
-    /// Range end as Unix seconds.
+    /// Range end as Unix seconds. At most 31 days after start_time.
     end_time: i64,
 }
 
@@ -100,7 +100,7 @@ struct AlertsArg {
     search: String,
     /// Range start as Unix seconds.
     start_time: i64,
-    /// Range end as Unix seconds.
+    /// Range end as Unix seconds. At most 31 days after start_time.
     end_time: i64,
 }
 
@@ -111,7 +111,7 @@ struct AllAlertsArg {
     search: String,
     /// Range start as Unix seconds.
     start_time: i64,
-    /// Range end as Unix seconds.
+    /// Range end as Unix seconds. At most 31 days after start_time.
     end_time: i64,
 }
 
