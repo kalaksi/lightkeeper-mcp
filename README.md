@@ -18,8 +18,9 @@ from specific modules. The core enforces these restrictions.
 
 ## Setup
 
-MCP requires a running standalone [`lightkeeper-core`](../README.md#remote-core), even when the
-core and MCP client run on the same machine. The desktop app's embedded backend does not expose `mcp.sock`.
+Requires **lightkeeper-core 0.55.0 or newer**. MCP needs a running standalone
+[`lightkeeper-core`](https://github.com/kalaksi/lightkeeper#remote-core), even when the core and MCP
+client run on the same machine. The desktop app's embedded backend does not expose `mcp.sock`.
 
 1. In the Lightkeeper GUI, open **Preferences > MCP**, enable MCP, and configure host access.
    Restart `lightkeeper-core` after enabling MCP.
@@ -27,6 +28,9 @@ core and MCP client run on the same machine. The desktop app's embedded backend 
    [GitHub Releases](https://github.com/kalaksi/lightkeeper-mcp/releases) and place the binary on
    the machine that runs your MCP client. If no prebuilt binary is available, see the source
    installation instructions below.
+   - **Linux:** glibc 2.35+ (Ubuntu 22.04 / Debian 12 or newer).
+   - **macOS:** if Gatekeeper blocks the binary, clear quarantine with
+     `xattr -d com.apple.quarantine /path/to/lightkeeper-mcp`.
 3. Configure your MCP client. In Lightkeeper's MCP preferences, select **Copy client config...**
    and add the snippet to your client's configuration. Set `command` to the installed binary's
    path (or just `lightkeeper-mcp` if it's on your MCP client's `PATH`), then fill in the connection settings:
@@ -35,15 +39,15 @@ core and MCP client run on the same machine. The desktop app's embedded backend 
    - **Remote core:** Supply the SSH settings and the path to `mcp.sock` on the core host.
      Use a dedicated SSH account with access to `mcp.sock` but not `core.sock`.
 
-See the [setup guide](https://github.com/kalaksi/lightkeeper/blob/develop/doc/lightkeeper-mcp.md) for
+See the [setup guide](https://github.com/kalaksi/lightkeeper/blob/v0.55.0/doc/lightkeeper-mcp.md) for
 local and remote client configuration, socket defaults, and dedicated SSH account setup.
 
 ### Install from source
 
-From the repository root, run the following with Rust 1.89 or newer:
+From this repository, with Rust 1.89 or newer:
 
 ```sh
-CARGO_TARGET_DIR="$PWD/target" cargo install --path lightkeeper-mcp
+CARGO_TARGET_DIR="$PWD/target" cargo install --path .
 ```
 
 Cargo installs the binary in `~/.cargo/bin` by default.

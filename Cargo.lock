@@ -1247,8 +1247,8 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "lightkeeper"
-version = "0.54.0"
-source = "git+https://github.com/kalaksi/lightkeeper?rev=94cd99fe2b1b174a67d115eebcd805856d94b5f1#94cd99fe2b1b174a67d115eebcd805856d94b5f1"
+version = "0.55.0"
+source = "git+https://github.com/kalaksi/lightkeeper?tag=v0.55.0#87470d8b193150b76691f764defee8154db9e8cb"
 dependencies = [
  "base64 0.22.1",
  "bincode",
@@ -1292,7 +1292,7 @@ dependencies = [
 [[package]]
 name = "lightkeeper_module"
 version = "0.1.0"
-source = "git+https://github.com/kalaksi/lightkeeper?rev=94cd99fe2b1b174a67d115eebcd805856d94b5f1#94cd99fe2b1b174a67d115eebcd805856d94b5f1"
+source = "git+https://github.com/kalaksi/lightkeeper?tag=v0.55.0#87470d8b193150b76691f764defee8154db9e8cb"
 dependencies = [
  "quote",
  "syn 2.0.119",
