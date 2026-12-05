@@ -31,8 +31,7 @@ core and MCP client run on the same machine. The desktop app's embedded backend 
    and add the snippet to your client's configuration. Set `command` to the installed binary's
    path (or just `lightkeeper-mcp` if it's on your MCP client's `PATH`), then fill in the connection settings:
    - **Local core:** Leave `LIGHTKEEPER_MCP_SSH_HOST` unset. Run your MCP client under an OS account
-     that can access `mcp.sock`. Access to `core.sock` is not required; for least privilege, use an
-     account that cannot access it.
+     that can access `mcp.sock` but not `core.sock`, since `core.sock` is only for trusted users.
    - **Remote core:** Supply the SSH settings and the path to `mcp.sock` on the core host.
      Use a dedicated SSH account with access to `mcp.sock` but not `core.sock`.
 
