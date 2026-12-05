@@ -14,7 +14,7 @@ Lightkeeper GUI uses a separate, full-access `core.sock`. In **Preferences > MCP
 which hosts MCP can access and can limit each host to read-only operations or only allow commands
 from specific modules. The core enforces these restrictions.
 
-![Lightkeeper MCP topology: the MCP client connects through the restricted MCP socket, while the GUI uses the core socket](../src/frontend/qt/images/mcp-topology.svg)
+![Lightkeeper MCP topology: the MCP client connects through the restricted MCP socket, while the GUI uses the core socket](https://raw.githubusercontent.com/kalaksi/lightkeeper/develop/src/frontend/qt/images/mcp-topology.svg)
 
 ## Setup
 
