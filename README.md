@@ -1,11 +1,53 @@
 # Lightkeeper MCP
 
-Lightkeeper MCP is a Model Context Protocol (MCP) server for [Lightkeeper](https://github.com/kalaksi/lightkeeper).
-It lets AI agents view host status, monitors, metrics, and alerts through `lightkeeper-core`.
+`lightkeeper-mcp` connects AI assistants to [Lightkeeper](https://github.com/kalaksi/lightkeeper) using the
+Model Context Protocol (MCP). An assistant can check host status, metrics, and alerts, and invoke
+predefined Lightkeeper commands where permitted. It cannot run arbitrary shell commands.
 
-- **Read-only** - Tools only read data. Nothing is changed on the managed hosts.
-- **Local or remote** - Connects to a local core through a Unix socket or to a remote core over SSH.
-- **No extra daemons** - Runs on the agent machine over stdio. Managed hosts stay agentless.
+## How it works
+
+Your MCP client starts `lightkeeper-mcp` as a local stdio process. It connects to `lightkeeper-core`
+through the restricted `mcp.sock` Unix socket, either directly on the same machine or over SSH if the
+core runs elsewhere. Lightkeeper Core communicates with the managed hosts and nothing extra is installed on them.
+
+Lightkeeper GUI uses a separate, full-access `core.sock`. In **Preferences > MCP**, you configure
+which hosts MCP can access and can limit each host to read-only operations or only allow commands
+from specific modules. The core enforces these restrictions.
+
+![Lightkeeper MCP topology: the MCP client connects through the restricted MCP socket, while the GUI uses the core socket](../src/frontend/qt/images/mcp-topology.svg)
+
+## Setup
+
+MCP requires a running standalone [`lightkeeper-core`](../README.md#remote-core), even when the
+core and MCP client run on the same machine. The desktop app's embedded backend does not expose `mcp.sock`.
+
+1. In the Lightkeeper GUI, open **Preferences > MCP**, enable MCP, and configure host access.
+   Restart `lightkeeper-core` after enabling MCP.
+2. Download `lightkeeper-mcp` for your platform from
+   [GitHub Releases](https://github.com/kalaksi/lightkeeper-mcp/releases) and place the binary on
+   the machine that runs your MCP client. If no prebuilt binary is available, see the source
+   installation instructions below.
+3. Configure your MCP client. In Lightkeeper's MCP preferences, select **Copy client config...**
+   and add the snippet to your client's configuration. Set `command` to the installed binary's
+   path (or just `lightkeeper-mcp` if it's on your MCP client's `PATH`), then fill in the connection settings:
+   - **Local core:** Leave `LIGHTKEEPER_MCP_SSH_HOST` unset. Run your MCP client under an OS account
+     that can access `mcp.sock`. Access to `core.sock` is not required; for least privilege, use an
+     account that cannot access it.
+   - **Remote core:** Supply the SSH settings and the path to `mcp.sock` on the core host.
+     Use a dedicated SSH account with access to `mcp.sock` but not `core.sock`.
+
+See the [setup guide](https://github.com/kalaksi/lightkeeper/blob/develop/doc/lightkeeper-mcp.md) for
+an example client configuration, socket defaults, and dedicated SSH account setup tips.
+
+### Install from source
+
+From the repository root, run the following with Rust 1.89 or newer:
+
+```sh
+CARGO_TARGET_DIR="$PWD/target" cargo install --path lightkeeper-mcp
+```
+
+Cargo installs the binary in `~/.cargo/bin` by default.
 
 # License
 Copyright © 2026 kalaksi@users.noreply.github.com.  
