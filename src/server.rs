@@ -121,7 +121,8 @@ struct ExecuteCommandArg {
     host: String,
     /// Command id allowed for this host over MCP (see list_commands).
     command: String,
-    /// Positional user parameters for the command, in capability order.
+    /// Positional parameters. For commands with a parent monitor, these must start with the `command_params`
+    /// of a data point from that monitor (see get_host_status), followed by user parameters in capability order.
     #[serde(default)]
     parameters: Vec<String>,
 }
