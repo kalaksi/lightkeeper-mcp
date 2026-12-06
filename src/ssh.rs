@@ -10,8 +10,10 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use std::borrow::Cow;
+
 use russh::client::{self, Handle};
-use russh::keys::{self, PrivateKeyWithHashAlg};
+use russh::keys::{self, Algorithm, HashAlg, PrivateKeyWithHashAlg};
 use russh::{Channel, ChannelMsg};
 use tokio::sync::mpsc as async_mpsc;
 
@@ -228,9 +230,15 @@ async fn open_channel(
     let handler = KnownHostsCheck {
         host: host.to_string(),
         port,
-        expected_host_key,
+        expected_host_key: expected_host_key.clone(),
     };
-    let mut session = client::connect(Arc::new(client::Config::default()), (host, port), handler)
+    // When a host key is pinned, negotiate only that algorithm so russh does not pick another
+    // key type the server also offers (e.g. ed25519 while the pin is ecdsa).
+    let mut config = client::Config::default();
+    if let Some(expected) = &expected_host_key {
+        config.preferred.key = preferred_host_key_algorithms(expected);
+    }
+    let mut session = client::connect(Arc::new(config), (host, port), handler)
         .await
         .map_err(|error| error.0)?;
     authenticate(&mut session, user, auth).await?;
@@ -239,6 +247,26 @@ async fn open_channel(
         .await
         .map_err(|error| io::Error::other(format!("direct-streamlocal to {remote} failed: {error}")))?;
     Ok((session, channel))
+}
+
+/// Host-key algorithms to advertise so negotiation selects the pinned key type.
+fn preferred_host_key_algorithms(expected: &keys::PublicKey) -> Cow<'static, [Algorithm]> {
+    let algorithm = expected.algorithm();
+    if algorithm.clone().is_rsa() {
+        // RSA host keys share one public key across ssh-rsa / rsa-sha2-* algorithm names.
+        Cow::Borrowed(&[
+            Algorithm::Rsa {
+                hash: Some(HashAlg::Sha512),
+            },
+            Algorithm::Rsa {
+                hash: Some(HashAlg::Sha256),
+            },
+            Algorithm::Rsa { hash: None },
+        ])
+    }
+    else {
+        Cow::Owned(vec![algorithm])
+    }
 }
 
 /// Accepts a `.pub` line, a known_hosts line, or raw OpenSSH public-key base64.
