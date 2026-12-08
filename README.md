@@ -18,9 +18,9 @@ from specific modules. The core enforces these restrictions.
 
 ## Setup
 
-Requires **lightkeeper-core 0.55.0 or newer**. MCP needs a running standalone
+Requires **lightkeeper-core 0.55.0 or newer**. MCP currently needs a running standalone
 [`lightkeeper-core`](https://github.com/kalaksi/lightkeeper#remote-core), even when the core and MCP
-client run on the same machine. The desktop app's embedded backend does not expose `mcp.sock`.
+client run on the same machine. The desktop app's embedded backend does not expose `mcp.sock` yet.
 
 1. In the Lightkeeper GUI, open **Preferences > MCP**, enable MCP, and configure host access.
    Restart `lightkeeper-core` after enabling MCP.
