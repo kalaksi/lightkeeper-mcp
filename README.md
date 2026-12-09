@@ -8,7 +8,9 @@ predefined Lightkeeper commands where permitted. It cannot run arbitrary shell c
 
 Your MCP client starts `lightkeeper-mcp` as a local stdio process. It connects to `lightkeeper-core`
 through the restricted `mcp.sock` Unix socket, either directly on the same machine or over SSH if the
-core runs elsewhere. Lightkeeper Core communicates with the managed hosts and nothing extra is installed on them.
+core runs elsewhere. If that connection drops (for example an SSH channel close), `lightkeeper-mcp`
+reconnects automatically and retries the current tool call once. Lightkeeper Core communicates with
+the managed hosts and nothing extra is installed on them.
 
 Lightkeeper GUI uses a separate, full-access `core.sock`. In **Preferences > MCP**, you configure
 which hosts MCP can access and can limit each host to read-only operations or only allow commands

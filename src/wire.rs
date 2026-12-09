@@ -6,10 +6,12 @@
 //! Client for lightkeeper-core's Unix-socket protocol, using the core's own protocol types.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::{Duration, Instant};
 
 pub use lightkeeper::frontend::InvocationEvent;
@@ -34,15 +36,87 @@ use lightkeeper::remote_core::protocol::{
     PROTOCOL_VERSION,
 };
 
-use crate::ssh::SshStreamLocal;
+use crate::ssh::{SshAuth, SshStreamLocal};
 
 const RPC_WAIT: Duration = Duration::from_secs(10);
 const INVOCATION_WAIT: Duration = Duration::from_secs(120);
+const RECONNECT_ATTEMPTS: u32 = 5;
+const RECONNECT_BACKOFF: Duration = Duration::from_millis(400);
+
+/// Tool/RPC failure: transport loss can reconnect; other errors are returned as-is.
+#[derive(Debug)]
+pub enum CoreError {
+    Transport(io::Error),
+    Other(String),
+}
+
+impl From<io::Error> for CoreError {
+    fn from(error: io::Error) -> Self {
+        if is_transport_lost(&error) {
+            Self::Transport(error)
+        }
+        else {
+            Self::Other(error.to_string())
+        }
+    }
+}
+
+impl From<String> for CoreError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for CoreError {
+    fn from(message: &str) -> Self {
+        Self::Other(message.to_string())
+    }
+}
+
+impl From<serde_json::Error> for CoreError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Other(error.to_string())
+    }
+}
+
+impl fmt::Display for CoreError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Transport(error) => write!(formatter, "{error}"),
+            Self::Other(message) => write!(formatter, "{message}"),
+        }
+    }
+}
+
+/// True when `error` is a dead socket / SSH channel (safe to reconnect + retry).
+pub fn is_transport_lost(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::NotConnected
+    )
+}
 
 enum Transport {
     #[cfg(unix)]
     Local(UnixStream),
     Remote(SshStreamLocal),
+}
+
+/// How to open a new transport after the current one dies. Missing for test-only `from_stream`.
+enum ReconnectTarget {
+    #[cfg(unix)]
+    Local(PathBuf),
+    Remote {
+        host: String,
+        user: String,
+        port: u16,
+        socket_path: PathBuf,
+        auth: SshAuth,
+    },
 }
 
 impl Read for Transport {
@@ -75,6 +149,7 @@ impl Write for Transport {
 
 pub struct CoreClient {
     stream: Transport,
+    reconnect: Option<ReconnectTarget>,
     next_request_id: u64,
     /// Completions that arrived while waiting on another RPC reply.
     pending_finished: HashSet<u64>,
@@ -87,7 +162,8 @@ pub struct CoreClient {
 impl CoreClient {
     #[cfg(unix)]
     pub fn connect(socket_path: &Path) -> io::Result<Self> {
-        Self::from_stream(UnixStream::connect(socket_path)?)
+        let stream = open_local(socket_path)?;
+        Self::with_transport(stream, Some(ReconnectTarget::Local(socket_path.to_path_buf())))
     }
 
     #[cfg(not(unix))]
@@ -98,17 +174,27 @@ impl CoreClient {
     #[cfg(unix)]
     pub fn from_stream(stream: UnixStream) -> io::Result<Self> {
         stream.set_write_timeout(Some(RPC_WAIT))?;
-        Self::with_transport(Transport::Local(stream))
+        Self::with_transport(Transport::Local(stream), None)
     }
 
-    pub fn connect_ssh(host: &str, user: &str, port: u16, remote_socket: &Path, auth: &crate::ssh::SshAuth) -> io::Result<Self> {
-        let ssh = SshStreamLocal::connect(host, user, port, remote_socket, auth)?;
-        Self::with_transport(Transport::Remote(ssh))
+    pub fn connect_ssh(host: &str, user: &str, port: u16, remote_socket: &Path, auth: &SshAuth) -> io::Result<Self> {
+        let stream = open_remote(host, user, port, remote_socket, auth)?;
+        Self::with_transport(
+            stream,
+            Some(ReconnectTarget::Remote {
+                host: host.to_string(),
+                user: user.to_string(),
+                port,
+                socket_path: remote_socket.to_path_buf(),
+                auth: auth.clone(),
+            }),
+        )
     }
 
-    fn with_transport(stream: Transport) -> io::Result<Self> {
+    fn with_transport(stream: Transport, reconnect: Option<ReconnectTarget>) -> io::Result<Self> {
         let mut client = Self {
             stream,
+            reconnect,
             next_request_id: 1,
             pending_finished: HashSet::new(),
             pending_command_results: HashMap::new(),
@@ -116,6 +202,43 @@ impl CoreClient {
         };
         client.handshake()?;
         Ok(client)
+    }
+
+    /// Re-open the transport and handshake. Clears buffered invocation state (lost with the session).
+    pub fn reconnect(&mut self) -> io::Result<()> {
+        let Some(target) = self.reconnect.as_ref()
+        else {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "no reconnect target for this client"));
+        };
+        let mut last_error = None;
+        for attempt in 0..RECONNECT_ATTEMPTS {
+            if attempt > 0 {
+                thread::sleep(RECONNECT_BACKOFF.saturating_mul(attempt));
+            }
+            let opened = match target {
+                #[cfg(unix)]
+                ReconnectTarget::Local(path) => open_local(path),
+                ReconnectTarget::Remote {
+                    host,
+                    user,
+                    port,
+                    socket_path,
+                    auth,
+                } => open_remote(host, user, *port, socket_path, auth),
+            };
+            match opened {
+                Ok(stream) => {
+                    self.stream = stream;
+                    self.next_request_id = 1;
+                    self.pending_finished.clear();
+                    self.pending_command_results.clear();
+                    self.command_invocation_ids.clear();
+                    return self.handshake();
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| io::Error::other("reconnect failed")))
     }
 
     fn handshake(&mut self) -> io::Result<()> {
@@ -339,4 +462,15 @@ impl Drop for CoreClient {
     fn drop(&mut self) {
         let _ = write_message(&mut self.stream, &ClientMessage::Disconnect);
     }
+}
+
+#[cfg(unix)]
+fn open_local(socket_path: &Path) -> io::Result<Transport> {
+    let stream = UnixStream::connect(socket_path)?;
+    stream.set_write_timeout(Some(RPC_WAIT))?;
+    Ok(Transport::Local(stream))
+}
+
+fn open_remote(host: &str, user: &str, port: u16, remote_socket: &Path, auth: &SshAuth) -> io::Result<Transport> {
+    Ok(Transport::Remote(SshStreamLocal::connect(host, user, port, remote_socket, auth)?))
 }

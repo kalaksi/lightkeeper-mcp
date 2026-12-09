@@ -33,7 +33,7 @@ use lightkeeper::metrics::lmserver::LMSResponse;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::wire::{CoreClient, McpAccessMode};
+use crate::wire::{CoreClient, CoreError, McpAccessMode};
 
 const HOSTS_RESOURCE_URI: &str = "lightkeeper://hosts";
 const HOST_STATUS_URI_PREFIX: &str = "lightkeeper://hosts/";
@@ -53,10 +53,19 @@ impl LightkeeperMcp {
     }
 
     /// Core calls block on socket reads (up to minutes for invocations), so run them off the async worker.
-    fn with_core<T>(&self, action: impl FnOnce(&mut CoreClient) -> Result<T, String>) -> Result<T, String> {
+    /// On transport loss, reconnects (with backoff) and retries the action once.
+    fn with_core<T>(&self, mut action: impl FnMut(&mut CoreClient) -> Result<T, CoreError>) -> Result<T, String> {
         tokio::task::block_in_place(|| {
             let mut core = self.core.lock().map_err(|_| "core client lock poisoned".to_string())?;
-            action(&mut core)
+            match action(&mut core) {
+                Ok(value) => Ok(value),
+                Err(CoreError::Transport(error)) => {
+                    core.reconnect()
+                        .map_err(|reconnect_error| format!("{error}; reconnect failed: {reconnect_error}"))?;
+                    action(&mut core).map_err(|error| error.to_string())
+                }
+                Err(CoreError::Other(message)) => Err(message),
+            }
         })
     }
 }
@@ -137,7 +146,7 @@ impl LightkeeperMcp {
     )]
     fn list_hosts(&self) -> Result<String, String> {
         self.with_core(|core| {
-            let capabilities = core.get_mcp_capabilities().map_err(|error| error.to_string())?;
+            let capabilities = core.get_mcp_capabilities()?;
             let mut hosts = Vec::new();
             for host in capabilities.hosts.iter().filter(|host| host.mode != McpAccessMode::Off) {
                 // When MCP is disabled, status RPCs are denied; return capability fields only.
@@ -163,11 +172,10 @@ impl LightkeeperMcp {
                     "error_count": live.as_ref().map(|status| status.error_count).unwrap_or(0),
                 }));
             }
-            serde_json::to_string(&json!({
+            Ok(serde_json::to_string(&json!({
                 "enabled": capabilities.enabled,
                 "hosts": hosts,
-            }))
-            .map_err(|error| error.to_string())
+            }))?)
         })
     }
 
@@ -179,8 +187,8 @@ impl LightkeeperMcp {
     )]
     fn get_capabilities(&self) -> Result<String, String> {
         self.with_core(|core| {
-            let capabilities = core.get_mcp_capabilities().map_err(|error| error.to_string())?;
-            serde_json::to_string(&capabilities).map_err(|error| error.to_string())
+            let capabilities = core.get_mcp_capabilities()?;
+            Ok(serde_json::to_string(&capabilities)?)
         })
     }
 
@@ -192,10 +200,10 @@ impl LightkeeperMcp {
     )]
     fn list_commands(&self, Parameters(HostArg { host }): Parameters<HostArg>) -> Result<String, String> {
         self.with_core(|core| {
-            let capabilities = core.get_mcp_capabilities().map_err(|error| error.to_string())?;
+            let capabilities = core.get_mcp_capabilities()?;
             let Some(host_caps) = capabilities.hosts.iter().find(|entry| entry.host_id == host)
             else {
-                return Err(format!("host '{host}' not found in MCP capabilities"));
+                return Err(format!("host '{host}' not found in MCP capabilities").into());
             };
             let commands: Vec<_> = host_caps
                 .commands
@@ -211,7 +219,7 @@ impl LightkeeperMcp {
                     })
                 })
                 .collect();
-            serde_json::to_string(&commands).map_err(|error| error.to_string())
+            Ok(serde_json::to_string(&commands)?)
         })
     }
 
@@ -223,12 +231,12 @@ impl LightkeeperMcp {
     )]
     fn list_monitors(&self, Parameters(HostArg { host }): Parameters<HostArg>) -> Result<String, String> {
         self.with_core(|core| {
-            let capabilities = core.get_mcp_capabilities().map_err(|error| error.to_string())?;
+            let capabilities = core.get_mcp_capabilities()?;
             let Some(host_caps) = capabilities.hosts.iter().find(|entry| entry.host_id == host)
             else {
-                return Err(format!("host '{host}' not found in MCP capabilities"));
+                return Err(format!("host '{host}' not found in MCP capabilities").into());
             };
-            serde_json::to_string(&host_caps.monitors).map_err(|error| error.to_string())
+            Ok(serde_json::to_string(&host_caps.monitors)?)
         })
     }
 
@@ -240,8 +248,8 @@ impl LightkeeperMcp {
     )]
     fn get_host_status(&self, Parameters(HostArg { host }): Parameters<HostArg>) -> Result<String, String> {
         self.with_core(|core| {
-            let status = core.get_mcp_host_status(&host).map_err(|error| error.to_string())?;
-            serde_json::to_string(&status).map_err(|error| error.to_string())
+            let status = core.get_mcp_host_status(&host)?;
+            Ok(serde_json::to_string(&status)?)
         })
     }
 
@@ -257,18 +265,15 @@ impl LightkeeperMcp {
     ) -> Result<String, String> {
         self.with_core(|core| {
             let invocation_ids = match category.as_deref().filter(|value| !value.is_empty()) {
-                Some(category) => core
-                    .refresh_monitors_of_category(&host, category)
-                    .map_err(|error| error.to_string())?,
-                None => core.refresh_host_monitors(&host).map_err(|error| error.to_string())?,
+                Some(category) => core.refresh_monitors_of_category(&host, category)?,
+                None => core.refresh_host_monitors(&host)?,
             };
-            core.await_invocations(&invocation_ids).map_err(|error| error.to_string())?;
-            let status = core.get_mcp_host_status(&host).map_err(|error| error.to_string())?;
-            serde_json::to_string(&json!({
+            core.await_invocations(&invocation_ids)?;
+            let status = core.get_mcp_host_status(&host)?;
+            Ok(serde_json::to_string(&json!({
                 "invocation_ids": invocation_ids,
                 "status": status,
-            }))
-            .map_err(|error| error.to_string())
+            }))?)
         })
     }
 
@@ -283,9 +288,7 @@ impl LightkeeperMcp {
         Parameters(MetricsArg { host, monitor, start_time, end_time }): Parameters<MetricsArg>,
     ) -> Result<String, String> {
         self.with_core(|core| {
-            let response = core
-                .get_metrics(&host, &monitor, start_time, end_time)
-                .map_err(|error| error.to_string())?;
+            let response = core.get_metrics(&host, &monitor, start_time, end_time)?;
             lms_response_json(&response)
         })
     }
@@ -309,9 +312,7 @@ impl LightkeeperMcp {
     ) -> Result<String, String> {
         let monitor = monitor.unwrap_or_default();
         self.with_core(|core| {
-            let response = core
-                .get_alerts(&host, &monitor, &search, start_time, end_time)
-                .map_err(|error| error.to_string())?;
+            let response = core.get_alerts(&host, &monitor, &search, start_time, end_time)?;
             lms_response_json(&response)
         })
     }
@@ -328,16 +329,14 @@ impl LightkeeperMcp {
         Parameters(AllAlertsArg { search, start_time, end_time }): Parameters<AllAlertsArg>,
     ) -> Result<String, String> {
         self.with_core(|core| {
-            let capabilities = core.get_mcp_capabilities().map_err(|error| error.to_string())?;
+            let capabilities = core.get_mcp_capabilities()?;
             let allowed: HashSet<_> = capabilities
                 .hosts
                 .iter()
                 .filter(|host| host.mode != McpAccessMode::Off)
                 .map(|host| host.host_id.clone())
                 .collect();
-            let mut response = core
-                .get_alerts("", "", &search, start_time, end_time)
-                .map_err(|error| error.to_string())?;
+            let mut response = core.get_alerts("", "", &search, start_time, end_time)?;
             response.alerts.retain(|alert| allowed.contains(&alert.host_id));
             lms_response_json(&response)
         })
@@ -376,34 +375,32 @@ impl LightkeeperMcp {
 impl LightkeeperMcp {
     fn run_command(&self, host: String, command: String, parameters: Vec<String>, read_only: bool) -> Result<String, String> {
         self.with_core(|core| {
-            let capabilities = core.get_mcp_capabilities().map_err(|error| error.to_string())?;
+            let capabilities = core.get_mcp_capabilities()?;
             let Some(host_caps) = capabilities.hosts.iter().find(|entry| entry.host_id == host)
             else {
-                return Err(format!("host '{host}' not found in MCP capabilities"));
+                return Err(format!("host '{host}' not found in MCP capabilities").into());
             };
             if host_caps.mode == McpAccessMode::Off {
-                return Err(format!("host '{host}' MCP access is off"));
+                return Err(format!("host '{host}' MCP access is off").into());
             }
             let Some(command_caps) = host_caps.commands.iter().find(|entry| entry.id == command)
             else {
-                return Err(format!("command '{command}' is not allowed on host '{host}'"));
+                return Err(format!("command '{command}' is not allowed on host '{host}'").into());
             };
             if read_only && command_caps.access != "read" {
                 return Err(format!(
                     "command '{command}' has {} access; use execute_command",
                     command_caps.access
-                ));
+                )
+                .into());
             }
-            let invocation_id = core
-                .execute_command(&host, &command, &parameters)
-                .map_err(|error| error.to_string())?;
-            let event = core.await_command_invocation(invocation_id).map_err(|error| error.to_string())?;
-            serde_json::to_string(&json!({
+            let invocation_id = core.execute_command(&host, &command, &parameters)?;
+            let event = core.await_command_invocation(invocation_id)?;
+            Ok(serde_json::to_string(&json!({
                 "command_id": command,
                 "access": command_caps.access,
                 "event": event,
-            }))
-            .map_err(|error| error.to_string())
+            }))?)
         })
     }
 }
@@ -426,7 +423,7 @@ impl ServerHandler for LightkeeperMcp {
     ) -> impl Future<Output = Result<ListResourcesResult, McpError>> + Send + '_ {
         async move {
             let capabilities = self
-                .with_core(|core| core.get_mcp_capabilities().map_err(|error| error.to_string()))
+                .with_core(|core| Ok(core.get_mcp_capabilities()?))
                 .map_err(|error| ErrorData::internal_error(error, None))?;
             let mut resources = vec![Resource::new(HOSTS_RESOURCE_URI, "hosts")
                 .with_description("MCP-exposed hosts (same payload as list_hosts)")
@@ -483,7 +480,7 @@ fn criticality_name(level: u8) -> String {
         .unwrap_or_else(|_| level.to_string())
 }
 
-fn lms_response_json(response: &LMSResponse) -> Result<String, String> {
+fn lms_response_json(response: &LMSResponse) -> Result<String, CoreError> {
     let alerts: Vec<Value> = response
         .alerts
         .iter()
@@ -500,12 +497,11 @@ fn lms_response_json(response: &LMSResponse) -> Result<String, String> {
             })
         })
         .collect();
-    serde_json::to_string(&json!({
+    Ok(serde_json::to_string(&json!({
         "request_id": response.request_id,
         "lag": response.lag,
         "metrics": response.metrics,
         "alerts": alerts,
         "errors": response.errors,
-    }))
-    .map_err(|error| error.to_string())
+    }))?)
 }

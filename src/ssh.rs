@@ -235,6 +235,9 @@ async fn open_channel(
     // When a host key is pinned, negotiate only that algorithm so russh does not pick another
     // key type the server also offers (e.g. ed25519 while the pin is ecdsa).
     let mut config = client::Config::default();
+    // Detect dead tunnels without waiting for the next tool call's read timeout.
+    config.keepalive_interval = Some(Duration::from_secs(30));
+    config.keepalive_max = 3;
     if let Some(expected) = &expected_host_key {
         config.preferred.key = preferred_host_key_algorithms(expected);
     }

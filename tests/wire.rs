@@ -5,25 +5,96 @@
 
 #![cfg(unix)]
 
-use std::os::unix::net::UnixStream;
+use std::io;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::thread;
+use std::time::Duration;
 
 use lightkeeper::enums::Criticality;
+use lightkeeper::mcp_access::McpCapabilities;
 use lightkeeper::module::command::CommandResult;
 use lightkeeper::remote_core::protocol::{read_message, write_message, ClientMessage, ServerMessage, PROTOCOL_VERSION};
 use lightkeeper::secrets_manager::SecretStoreStatus;
 use lightkeeper::utils::ErrorMessage;
-use lightkeeper_mcp::wire::{CoreClient, InvocationEvent};
+use lightkeeper_mcp::wire::{is_transport_lost, CoreClient, InvocationEvent};
+
+fn serve_connect(server: &mut UnixStream) {
+    read_message::<ClientMessage, _>(server).unwrap();
+    let connect = ServerMessage::Connect {
+        protocol_version: PROTOCOL_VERSION,
+        secret_store_status: SecretStoreStatus::Unlocked,
+    };
+    write_message(server, &connect).unwrap();
+}
+
+#[test]
+fn transport_lost_matches_disconnect_kinds() {
+    assert!(is_transport_lost(&io::Error::new(io::ErrorKind::BrokenPipe, "SSH channel closed")));
+    assert!(is_transport_lost(&io::Error::new(io::ErrorKind::UnexpectedEof, "eof")));
+    assert!(is_transport_lost(&io::Error::new(io::ErrorKind::ConnectionReset, "reset")));
+    assert!(!is_transport_lost(&io::Error::new(io::ErrorKind::TimedOut, "timed out waiting for lightkeeper-core")));
+    assert!(!is_transport_lost(&io::Error::new(io::ErrorKind::InvalidData, "protocol mismatch")));
+}
+
+#[test]
+fn reconnects_after_peer_closes() {
+    // Leading NUL = Linux abstract sockaddr_un (no filesystem inode / temp path).
+    let socket_path = PathBuf::from(format!("\0lk-mcp-reconnect-{}", std::process::id()));
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    let server_thread = thread::spawn(move || {
+        let (mut first, _) = listener.accept().unwrap();
+        serve_connect(&mut first);
+        read_message::<ClientMessage, _>(&mut first).unwrap();
+        write_message(
+            &mut first,
+            &ServerMessage::McpCapabilities {
+                request_id: 1,
+                capabilities: McpCapabilities {
+                    enabled: true,
+                    hosts: Vec::new(),
+                },
+            },
+        )
+        .unwrap();
+        drop(first);
+
+        let (mut second, _) = listener.accept().unwrap();
+        serve_connect(&mut second);
+        read_message::<ClientMessage, _>(&mut second).unwrap();
+        write_message(
+            &mut second,
+            &ServerMessage::McpCapabilities {
+                request_id: 1,
+                capabilities: McpCapabilities {
+                    enabled: false,
+                    hosts: Vec::new(),
+                },
+            },
+        )
+        .unwrap();
+        second
+    });
+
+    let mut client = CoreClient::connect(&socket_path).unwrap();
+    assert!(client.get_mcp_capabilities().unwrap().enabled);
+    // Peer closed; next write/read fails, then reconnect restores the session.
+    thread::sleep(Duration::from_millis(50));
+    let error = match client.get_mcp_capabilities() {
+        Ok(_) => panic!("expected transport error after peer closed"),
+        Err(error) => error,
+    };
+    assert!(is_transport_lost(&error), "{error}");
+    client.reconnect().unwrap();
+    assert!(!client.get_mcp_capabilities().unwrap().enabled);
+    drop(server_thread.join().unwrap());
+}
 
 #[test]
 fn await_command_invocation_skips_updates_and_buffers_other_results() {
     let (client_stream, mut server) = UnixStream::pair().unwrap();
     let server_thread = std::thread::spawn(move || {
-        read_message::<ClientMessage, _>(&mut server).unwrap();
-        let connect = ServerMessage::Connect {
-            protocol_version: PROTOCOL_VERSION,
-            secret_store_status: SecretStoreStatus::Unlocked,
-        };
-        write_message(&mut server, &connect).unwrap();
+        serve_connect(&mut server);
         for (request_id, invocation_id) in [(1, 5), (2, 9)] {
             read_message::<ClientMessage, _>(&mut server).unwrap();
             write_message(&mut server, &ServerMessage::ExecuteCommand { request_id, invocation_id }).unwrap();
