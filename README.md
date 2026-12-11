@@ -58,4 +58,4 @@ Cargo installs the binary in `~/.cargo/bin` by default.
 Copyright © 2026 kalaksi@users.noreply.github.com.  
   
 This software is licensed under GNU Affero General Public License 3 or later.  
-**Dual-licensing is possible if your organization needs something else than AGPL. Get in contact.**  
+**Alternative licensing is available. Please get in touch if your organization requires a different license.**
