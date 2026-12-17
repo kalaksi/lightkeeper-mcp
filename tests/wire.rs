@@ -39,9 +39,17 @@ fn transport_lost_matches_disconnect_kinds() {
 
 #[test]
 fn reconnects_after_peer_closes() {
-    // Leading NUL = Linux abstract sockaddr_un (no filesystem inode / temp path).
-    let socket_path = PathBuf::from(format!("\0lk-mcp-reconnect-{}", std::process::id()));
+    // Filesystem socket under temp (abstract `\0…` paths are rejected by Path on newer Rust).
+    let socket_path = std::env::temp_dir().join(format!("lk-mcp-reconnect-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&socket_path);
     let listener = UnixListener::bind(&socket_path).unwrap();
+    struct RemoveOnDrop(PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _remove_socket = RemoveOnDrop(socket_path.clone());
     let server_thread = thread::spawn(move || {
         let (mut first, _) = listener.accept().unwrap();
         serve_connect(&mut first);
