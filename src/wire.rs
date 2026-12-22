@@ -243,24 +243,35 @@ impl CoreClient {
 
     fn handshake(&mut self) -> io::Result<()> {
         write_message(&mut self.stream, &ClientMessage::Connect { protocol_version: PROTOCOL_VERSION })?;
-        match self.read_message_until(Instant::now() + RPC_WAIT)? {
-            // MCP needs the current minor (GetMcpCapabilities); no downgrade like the desktop.
-            ServerMessage::Connect { protocol_version, .. }
+        match self.read_message_until(Instant::now() + RPC_WAIT) {
+            // MCP needs the current protocol (GetMcpCapabilities); no downgrade like the desktop.
+            Ok(ServerMessage::Connect { protocol_version, .. })
                 if is_compatible_server(protocol_version, PROTOCOL_VERSION, PROTOCOL_MINOR) =>
             {
                 Ok(())
             }
-            ServerMessage::Connect { protocol_version, .. } => Err(io::Error::new(
+            Ok(ServerMessage::Connect { protocol_version, .. }) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("protocol mismatch: core={protocol_version}, mcp requires {PROTOCOL_VERSION}"),
+                format!(
+                    "protocol mismatch: core={protocol_version}, mcp requires {PROTOCOL_VERSION}. \
+                     Update lightkeeper-core or lightkeeper-mcp so they match."
+                ),
             )),
-            ServerMessage::Error { code: RemoteErrorCode::UnsupportedVersion, message, .. } => Err(io::Error::other(format!(
+            Ok(ServerMessage::Error { code: RemoteErrorCode::UnsupportedVersion, message, .. }) => Err(io::Error::other(format!(
                 "{message} lightkeeper-mcp {} requires protocol {PROTOCOL_MAJOR}.{PROTOCOL_MINOR}. \
-                 Update lightkeeper-core or use a lightkeeper-mcp release that matches it.",
+                 Update lightkeeper-core or lightkeeper-mcp so they match.",
                 env!("CARGO_PKG_VERSION"),
             ))),
-            ServerMessage::Error { code, message, .. } => Err(io::Error::other(format!("core error [{code}]: {message}"))),
-            _ => Err(io::Error::new(io::ErrorKind::InvalidData, "expected Connect reply")),
+            Ok(ServerMessage::Error { code, message, .. }) => Err(io::Error::other(format!("core error [{code}]: {message}"))),
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected Connect reply. Update lightkeeper-core or lightkeeper-mcp so they match.",
+            )),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{error}. Update lightkeeper-core or lightkeeper-mcp so they match."),
+            )),
+            Err(error) => Err(error),
         }
     }
 

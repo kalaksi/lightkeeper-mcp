@@ -33,21 +33,37 @@ use lightkeeper::metrics::lmserver::LMSResponse;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::connection::ConnectionConfig;
 use crate::wire::{CoreClient, CoreError, McpAccessMode};
 
 const HOSTS_RESOURCE_URI: &str = "lightkeeper://hosts";
 const HOST_STATUS_URI_PREFIX: &str = "lightkeeper://hosts/";
 const HOST_STATUS_URI_SUFFIX: &str = "/status";
 
+struct CoreSession {
+    client: Option<CoreClient>,
+    last_error: Option<String>,
+}
+
 pub struct LightkeeperMcp {
-    core: Mutex<CoreClient>,
+    config: ConnectionConfig,
+    core: Mutex<CoreSession>,
     tool_router: ToolRouter<Self>,
 }
 
 impl LightkeeperMcp {
-    pub fn new(core: CoreClient) -> Self {
+    /// Connects if possible. A failed core connection is stored and returned from later tool calls.
+    pub fn start(config: ConnectionConfig) -> Self {
+        let (client, last_error) = match config.connect_core() {
+            Ok(client) => (Some(client), None),
+            Err(error) => {
+                eprintln!("{error}");
+                (None, Some(error))
+            }
+        };
         Self {
-            core: Mutex::new(core),
+            config,
+            core: Mutex::new(CoreSession { client, last_error }),
             tool_router: Self::tool_router(),
         }
     }
@@ -56,16 +72,36 @@ impl LightkeeperMcp {
     /// On transport loss, reconnects (with backoff) and retries the action once.
     fn with_core<T>(&self, mut action: impl FnMut(&mut CoreClient) -> Result<T, CoreError>) -> Result<T, String> {
         tokio::task::block_in_place(|| {
-            let mut core = self.core.lock().map_err(|_| "core client lock poisoned".to_string())?;
-            match action(&mut core) {
-                Ok(value) => Ok(value),
-                Err(CoreError::Transport(error)) => {
-                    core.reconnect()
-                        .map_err(|reconnect_error| format!("{error}; reconnect failed: {reconnect_error}"))?;
-                    action(&mut core).map_err(|error| error.to_string())
+            let mut session = self.core.lock().map_err(|_| "core client lock poisoned".to_string())?;
+            if session.client.is_none() {
+                match self.config.connect_core() {
+                    Ok(client) => {
+                        session.client = Some(client);
+                        session.last_error = None;
+                    }
+                    Err(error) => {
+                        session.last_error = Some(error.clone());
+                        return Err(error);
+                    }
                 }
-                Err(CoreError::Other(message)) => Err(message),
             }
+            let reconnect_error = {
+                let Some(core) = session.client.as_mut()
+                else {
+                    return Err(session.last_error.clone().unwrap_or_else(|| "lightkeeper-core is unavailable".to_string()));
+                };
+                match action(core) {
+                    Ok(value) => return Ok(value),
+                    Err(CoreError::Other(message)) => return Err(message),
+                    Err(CoreError::Transport(error)) => match core.reconnect() {
+                        Ok(()) => return action(core).map_err(|error| error.to_string()),
+                        Err(reconnect_error) => format!("{error}; reconnect failed: {reconnect_error}"),
+                    },
+                }
+            };
+            session.client = None;
+            session.last_error = Some(reconnect_error.clone());
+            Err(reconnect_error)
         })
     }
 }
@@ -422,12 +458,14 @@ impl ServerHandler for LightkeeperMcp {
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListResourcesResult, McpError>> + Send + '_ {
         async move {
-            let capabilities = self
-                .with_core(|core| Ok(core.get_mcp_capabilities()?))
-                .map_err(|error| ErrorData::internal_error(error, None))?;
-            let mut resources = vec![Resource::new(HOSTS_RESOURCE_URI, "hosts")
+            let hosts_resource = Resource::new(HOSTS_RESOURCE_URI, "hosts")
                 .with_description("MCP-exposed hosts (same payload as list_hosts)")
-                .with_mime_type("application/json")];
+                .with_mime_type("application/json");
+            let Ok(capabilities) = self.with_core(|core| Ok(core.get_mcp_capabilities()?))
+            else {
+                return Ok(ListResourcesResult::with_all_items(vec![hosts_resource]));
+            };
+            let mut resources = vec![hosts_resource];
             for host in capabilities.hosts.iter().filter(|host| host.mode != McpAccessMode::Off) {
                 let uri = format!("{HOST_STATUS_URI_PREFIX}{}{HOST_STATUS_URI_SUFFIX}", host.host_id);
                 resources.push(

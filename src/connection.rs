@@ -42,6 +42,39 @@ impl ConnectionConfig {
         Self::from_vars(env::vars())
     }
 
+    pub fn connect_core(&self) -> Result<crate::wire::CoreClient, String> {
+        match self.mode {
+            ConnectionMode::Local => crate::wire::CoreClient::connect(&self.socket_path).map_err(|error| {
+                format!(
+                    "failed to connect to lightkeeper-core at {}: {error}",
+                    self.socket_path.display()
+                )
+            }),
+            ConnectionMode::Remote => {
+                let host = self.ssh_host.as_deref().unwrap_or_default();
+                let user = self.ssh_user.as_deref().unwrap_or("lightkeeper-mcp");
+                let Some(key_path) = self.ssh_key_path.clone()
+                else {
+                    return Err("remote mode missing LIGHTKEEPER_MCP_SSH_KEY_FILE".to_string());
+                };
+                let auth = crate::ssh::SshAuth {
+                    key_path,
+                    password_file: self.ssh_password_file.clone(),
+                    key_passphrase_file: self.ssh_key_passphrase_file.clone(),
+                    key_passphrase: self.ssh_key_passphrase.clone(),
+                    host_key: self.ssh_host_key.clone(),
+                };
+                crate::wire::CoreClient::connect_ssh(host, user, self.ssh_port, &self.socket_path, &auth).map_err(|error| {
+                    format!(
+                        "failed to connect via SSH {user}@{host}:{} to {}: {error}",
+                        self.ssh_port,
+                        self.socket_path.display()
+                    )
+                })
+            }
+        }
+    }
+
     /// Resolves config only from `vars` (no ambient process env). Prefer `from_env` at startup.
     pub fn from_vars<I, K, V>(vars: I) -> Result<Self, String>
     where
