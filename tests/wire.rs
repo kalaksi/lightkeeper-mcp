@@ -24,6 +24,7 @@ fn serve_connect(server: &mut UnixStream) {
     let connect = ServerMessage::Connect {
         protocol_version: PROTOCOL_VERSION,
         secret_store_status: SecretStoreStatus::Unlocked,
+        writable: false,
     };
     write_message(server, &connect).unwrap();
 }
