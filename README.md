@@ -20,7 +20,7 @@ from specific modules. The core enforces these restrictions.
 
 ## Setup
 
-Requires **lightkeeper-core 0.56.0 or newer**. MCP currently needs a running standalone
+Requires **lightkeeper-core 0.57.0 or newer**. MCP currently needs a running standalone
 [`lightkeeper-core`](https://github.com/kalaksi/lightkeeper#remote-core), even when the core and MCP
 client run on the same machine. The desktop app's embedded backend does not expose `mcp.sock` yet.
 
@@ -41,7 +41,7 @@ client run on the same machine. The desktop app's embedded backend does not expo
    - **Remote core:** Supply the SSH settings and the path to `mcp.sock` on the core host.
      Use a dedicated SSH account with access to `mcp.sock` but not `core.sock`.
 
-See the [setup guide](https://github.com/kalaksi/lightkeeper/blob/v0.56.0/doc/lightkeeper-mcp.md) for
+See the [setup guide](https://github.com/kalaksi/lightkeeper/blob/develop/doc/lightkeeper-mcp.md) for
 local and remote client configuration, socket defaults, and dedicated SSH account setup.
 
 ### Install from source
